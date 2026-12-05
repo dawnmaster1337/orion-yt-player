@@ -12,10 +12,10 @@ A Violentmonkey userscript for the Orion browser on iPhone. It makes mobile YouT
 
 ## Install
 1. Install Violentmonkey in Orion.
-2. Open `src/youtube-audio-only-orion.user.js` in Orion, then tap **Install** (or **Reinstall** to update).
+2. Open `src/youtube-audio-only-orion.user.js` from the latest GitHub release in Orion, then tap **Install** (or **Reinstall** to update).
 3. Or build the zip with `scripts/build-zip.sh`, then go to Violentmonkey → Settings → Backup → **Import from zip**.
 
 Use the floating **Audio** button: tap it for the control panel, long-press for Details. Every feature can also be toggled in the Violentmonkey menu.
 
 ## Develop
-See `CLAUDE.md`. Run `scripts/test.sh` before every release.
+See `CLAUDE.md`. Changes go through pull requests; CI runs `scripts/test.sh` on every PR. `main` holds builds confirmed on a real iPhone. Tagged releases carry the `.user.js` and the Violentmonkey zip.

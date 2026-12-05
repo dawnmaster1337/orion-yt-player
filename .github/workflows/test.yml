@@ -1,0 +1,42 @@
+name: test
+# Full regression suite (scripts/test.sh): jsdom harnesses + Playwright Chromium at iPhone size.
+# Mocks only: a green run is necessary, not sufficient (no Orion, no iOS WebKit, no real YouTube).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: tests/jsdom/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          (cd tests/jsdom && npm ci --silent)
+          python -m pip install --quiet playwright==1.65.3
+          python -m playwright install --with-deps chromium
+      - name: Run suite
+        run: scripts/test.sh
+      - name: Keep browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-out
+          path: tests/browser/out/
+          if-no-files-found: ignore
+          retention-days: 7

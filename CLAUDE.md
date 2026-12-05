@@ -46,12 +46,22 @@ scripts/build-zip.sh            # dist/ytao-orion-v<ver>-violentmonkey.zip
 
 The live scripts load today's YouTube with an iPhone user agent (Chromium; Playwright's WebKit lacks system libraries on this host). They answer "does the DOM/data still match?", not iOS media behaviour. Run them before a release and whenever the owner reports a layout break.
 
+## GitHub (all development happens here)
+
+The home of the project is a **private** GitHub repo (`git remote get-url origin`). Nothing lives only on a local disk.
+- **`main` = builds the owner has confirmed on his phone.** Every change goes on a branch (`fix/…`, `feat/…`, `diag/…`) and reaches `main` through a pull request. Merge only after the owner says the build works on device (or for docs/tests-only changes). Commit and push only when the owner asks.
+- **CI** (`.github/workflows/test.yml`) runs `scripts/test.sh` on every push to `main` and on every PR. It is green only in mocks, so the PR description must say what's verified on device and what isn't.
+- **Releases** (`.github/workflows/release.yml`): after the merge, tag `vX.Y.Z` (it must equal `@version`) and push the tag. CI creates a GitHub release with the `.user.js` and the zip attached, using the notes from `CHANGELOG.md`. Tags `v1.1.0`…`v1.7.6` predate the repo.
+- **Accounts:** this machine has two GitHub logins and the active `gh` account is not the repo owner. Don't switch it. Prefix `gh` with the owner's token: `GH_TOKEN="$(gh auth token --user "$(git remote get-url origin | cut -d/ -f4)")" gh pr create …`. `git push` already goes as the owner through a repo-local credential helper in `.git/config`.
+- **Builds for testing before merge:** hand the owner the branch's `.user.js` as before (or the CI artifact). Don't tag unconfirmed builds.
+
 **Release checklist:**
-1. Bump `@version`: a patch bump for fixes, a minor bump for features. Keep `@name` and `@namespace` unchanged: Violentmonkey matches on those to *replace* the installed script instead of adding a duplicate.
+1. Work on a branch. Bump `@version`: a patch bump for fixes, a minor bump for features. Keep `@name` and `@namespace` unchanged: Violentmonkey matches on those to *replace* the installed script instead of adding a duplicate.
 2. Add a `CHANGELOG.md` entry.
 3. Run `scripts/test.sh` until it prints ALL GREEN. When behaviour changes on purpose, update the expectations in `tests/jsdom/harness*.js` and `tests/browser/check.py`.
 4. Run `scripts/build-zip.sh`.
-5. Give the owner the `.user.js`, plus the zip if he asks. Tell him plainly which parts are verified only in mocks.
+5. Push the branch and open a PR, which runs CI. Give the owner the `.user.js`, plus the zip if he asks. Tell him plainly which parts are verified only in mocks.
+6. After the owner confirms on device: merge, then tag `vX.Y.Z` and push the tag to publish the release.
 
 **When the owner reports a device bug:**
 1. Read his screenshot carefully. The Details box usually holds the answer.

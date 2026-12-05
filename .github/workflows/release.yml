@@ -1,0 +1,28 @@
+name: release
+# Push a tag vX.Y.Z (after the owner confirms the build on his phone) -> GitHub release with the .user.js and the
+# Violentmonkey zip attached. The tag must match @version in the script.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches @version
+        run: |
+          v=$(sed -n 's|^// @version *||p' src/youtube-audio-only-orion.user.js | head -1)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != @version $v"; exit 1; }
+      - name: Build zip
+        run: scripts/build-zip.sh
+      - name: Release notes from CHANGELOG
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          awk -v h="## $v" '$0==h{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md" > notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" src/youtube-audio-only-orion.user.js dist/*.zip --title "$GITHUB_REF_NAME" --notes-file notes.md
