@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Audio-Only + Background Play (Orion iOS)
 // @namespace    https://github.com/dawnmaster1337/orion-yt-player
-// @version      1.5.1
+// @version      1.6.0
 // @description  Audio-only YouTube for Orion on iPhone/iPad: strips the video stream, background / screen-locked play, lock-screen controls, tap-to-expand control panel (audio/video mode, audio + video quality), ad removal + auto-skip, built-in SponsorBlock, no Shorts anywhere, compact multi-column feeds, always-expanded descriptions, live streams fall back to video.
 // @author       orion-yt-player
 // @match        https://m.youtube.com/*
@@ -71,6 +71,9 @@
     expandDesc: true,      // full description always visible under the video
     hideMembers: true,     // hide "Members only" / "Members first" videos you can't play
     exactDates: true,      // DD/MM/YYYY instead of "4 yr ago" (feeds: one small cached lookup per visible video)
+    compactPlayer: true,   // Audio mode: slim thumbnail strip instead of a 16:9 black box (portrait)
+    oledBlack: true,       // pure black instead of dark grey when YouTube is in dark theme (OLED battery)
+    autoUnmute: true,      // unmute on your first tap when YouTube auto-starts a video muted
     videoCap: 'auto',      // max video quality when Mode is Video: 'auto' | '720' | '480' | '360' (saves data)
   };
   const KEY = 'settings';
@@ -104,6 +107,7 @@
     const getProto = OP.getPrototypeOf;
     const now = () => w.Date.now();
     const nativeFetch = w.fetch && w.fetch.bind(w);
+    const raf = (f) => (typeof w.requestAnimationFrame === 'function' ? w.requestAnimationFrame(f) : w.setTimeout(f, 16));
 
     const state = {
       realm: cfg.realm, fakeSB: 0, realSB: 0, droppedBytes: 0, mseKind: '',
@@ -1169,6 +1173,75 @@
       setAttr('av', av);
       const stripped = !!vid && ((state.stripVid === vid) || (av === 'audio' && cfg.audioOnly && shouldStrip()));
       setAttr('strip', stripped ? '1' : '0');
+      const compact = cfg.compactPlayer && cfg.audioOnly && !!vid && w.location.pathname === '/watch' && shouldStrip() && av !== 'video';
+      if (compact !== (root.getAttribute('data-ytao-compact') === '1')) {
+        if (compact) root.setAttribute('data-ytao-compact', '1'); else root.removeAttribute('data-ytao-compact');
+        raf(() => raf(() => { try { fixPlayerGap(); } catch (e) { log('gap fix failed', e); } }));
+      }
+    }
+    // If YouTube reserves the old 16:9 height with a separate spacer (fixed player), pull the page up to close the gap.
+    // A fixed (sticky) player leaves its old 16:9 height reserved by some spacer in the page flow.
+    // Find what reserves it (an element as tall as the full player, or a matching padding-top) and shrink that.
+    let gapFixed = '', pulledEl = null;
+    function fixPlayerGap() {
+      const compact = root.getAttribute('data-ytao-compact') === '1';
+      const pc = d.getElementById('player-container-id') || d.querySelector('.player-container');
+      const info = d.querySelector('ytm-slim-video-information-renderer, ytm-slim-video-metadata-section-renderer, ytm-slim-video-action-bar-renderer');
+      if (!compact) {
+        for (const e of d.querySelectorAll('[data-ytao-spacer], [data-ytao-spacerpad]')) { e.removeAttribute('data-ytao-spacer'); e.removeAttribute('data-ytao-spacerpad'); }
+        if (pulledEl) { pulledEl.style.removeProperty('margin-top'); pulledEl = null; }
+        gapFixed = '';
+        return;
+      }
+      if (!pc || !info || w.getComputedStyle(pc).position !== 'fixed') return; // in-flow player reflows by itself
+      const pcRect = pc.getBoundingClientRect();
+      const gap = (info.getBoundingClientRect().top + w.scrollY) - pcRect.bottom;
+      if (gap < 24) return;                                   // nothing to close
+      const key = currentVid() + ':' + Math.round(pcRect.width);
+      if (gapFixed === key) return;                           // one attempt per video/width: never oscillate
+      gapFixed = key;
+      const reserved = gap + pcRect.height;                   // height the spacer is still reserving
+      for (let el = info; el && el !== d.body && el !== root; el = el.parentElement) {
+        // previous siblings at this level: a box as tall as the old player
+        for (let sib = el.previousElementSibling; sib; sib = sib.previousElementSibling) {
+          if (sib.contains(pc)) break;
+          const h = sib.getBoundingClientRect().height;
+          if (h > 0 && Math.abs(h - reserved) < 12) { sib.setAttribute('data-ytao-spacer', ''); log('compact player: shrank spacer <' + sib.tagName.toLowerCase() + '>'); return; }
+          if (h > 4) break;
+        }
+        // or a padding-top on an ancestor
+        const pt = parseFloat(w.getComputedStyle(el).paddingTop) || 0;
+        if (pt > 24 && Math.abs(pt - reserved) < 12) { el.setAttribute('data-ytao-spacerpad', ''); log('compact player: shrank padding on <' + el.tagName.toLowerCase() + '>'); return; }
+      }
+      // last resort: pull the first block-level container up once
+      let el = info;
+      while (el.parentElement && el.parentElement !== d.body && !el.parentElement.contains(pc)) el = el.parentElement;
+      while (el && w.getComputedStyle(el).display === 'inline' && el.firstElementChild) el = el.firstElementChild;
+      if (!el || el.contains(pc)) return;
+      el.style.setProperty('margin-top', (-(gap - 8)) + 'px', 'important');
+      pulledEl = el;
+      log('compact player: pulled content up ' + Math.round(gap - 8) + 'px');
+    }
+    const safeGap = () => { try { fixPlayerGap(); } catch (e) { } };
+    w.addEventListener('resize', () => raf(safeGap));
+    d.addEventListener('yt-navigate-finish', () => w.setTimeout(safeGap, 500), true);
+
+    // ---------------- Auto-unmute (YouTube starts some videos muted without a tap) ----------------
+    let unmutedFor = '';
+    if (cfg.autoUnmute) {
+      const tryUnmute = (e) => {
+        if (!e.isTrusted || w.location.pathname !== '/watch') return;
+        const v = getVideo();
+        const vid = currentVid();
+        if (!v || !v.muted || unmutedFor === vid || inAd || root.getAttribute('data-ytao-sbmute') === '1') return;
+        unmutedFor = vid; // once per video, so muting it yourself afterwards sticks
+        const p = getPlayer();
+        try { if (p && typeof p.unMute === 'function') p.unMute(); } catch (err) { }
+        try { v.muted = false; } catch (err) { }
+        log('auto-unmuted on first tap');
+      };
+      d.addEventListener('touchend', tryUnmute, true);
+      d.addEventListener('click', tryUnmute, true);
     }
     if (cfg.audioOnly) {
       for (const t of ['loadedmetadata', 'resize', 'emptied']) d.addEventListener(t, () => updateAvAttrs(currentVid()), true);
@@ -1181,7 +1254,8 @@
         tinyFor = '';
         setAttr('bypass', isBypassed(vid) ? '1' : '0');
       }
-      updateAvAttrs(vid);
+      try { updateAvAttrs(vid); } catch (e) { log('av update failed', e); }
+      try { fixPlayerGap(); } catch (e) { }
       if (!vid) return;
       if (cfg.adSkip) watchPlayerClass();
       renderDescription(vid);
@@ -1245,6 +1319,7 @@
     noShorts: !!settings.noShorts, declutter: !!settings.declutter, expandDesc: !!settings.expandDesc,
     videoCap: ['720', '480', '360'].indexOf(String(settings.videoCap)) !== -1 ? +settings.videoCap : 0,
     hideMembers: !!settings.hideMembers, exactDates: !!settings.exactDates,
+    compactPlayer: !!settings.compactPlayer, autoUnmute: !!settings.autoUnmute,
   };
 
   let injectedVia = 'failed';
@@ -1329,6 +1404,68 @@
     }
   `);
 
+
+  // ---------------------------------------------------------------------------
+  // iPhone 16 Pro / 17 Pro pass (402x874 pt, 62/34 pt safe areas, 44 pt targets, OLED)
+  // ---------------------------------------------------------------------------
+  GM_addStyle(`
+    :root { --ytao-ph: 112px; }
+    /* (2) 44 pt tap targets + (4) safe areas */
+    #ytao-pill {
+      min-height: 44px; padding: 0 16px; display: flex; align-items: center; box-sizing: border-box; font-size: 15px;
+    }
+    #ytao-diag {
+      left: calc(10px + env(safe-area-inset-left, 0px)); right: calc(10px + env(safe-area-inset-right, 0px));
+      bottom: calc(190px + env(safe-area-inset-bottom, 0px));
+    }
+    #ytao-toast { bottom: calc(200px + env(safe-area-inset-bottom, 0px)); }
+    /* (3) control panel as a bottom sheet */
+    #ytao-panel {
+      left: calc(8px + env(safe-area-inset-left, 0px)) !important; right: calc(8px + env(safe-area-inset-right, 0px)) !important;
+      width: auto; max-width: 560px; margin: 0 auto; border-radius: 22px; padding: 4px 16px 16px; font-size: 14px;
+      max-height: calc(100vh - 140px); overflow-y: auto; overscroll-behavior: contain;
+      transition: transform .18s ease-out;
+    }
+    #ytao-panel .ytao-p-grab { width: 40px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.3); margin: 6px auto 2px; }
+    #ytao-panel .ytao-p-head { touch-action: none; }
+    #ytao-panel .ytao-p-title { font-size: 17px; }
+    #ytao-panel .ytao-p-close { width: 44px; height: 44px; font-size: 18px; margin-right: -10px; }
+    #ytao-panel .ytao-p-label { font-size: 12px; margin-bottom: 6px; }
+    #ytao-panel .ytao-p-row { margin-top: 12px; }
+    #ytao-panel .ytao-p-seg button { min-height: 44px; font-size: 14px; }
+    #ytao-panel .ytao-p-link { min-height: 44px; padding: 0 0 0 12px; }
+    #ytao-panel .ytao-p-apply { min-height: 48px; font-size: 15px; }
+    @media (prefers-reduced-motion: reduce) { #ytao-panel { transition: none; } }
+    /* (1) compact player in Audio mode (portrait): thumbnail strip instead of a 16:9 black box */
+    @media (orientation: portrait) {
+      html[data-ytao-compact] .player-container .player-size,
+      html[data-ytao-compact] ytm-watch .player-size,
+      html[data-ytao-compact] #player.player-size {
+        padding-bottom: 0 !important; height: var(--ytao-ph) !important; min-height: 0 !important;
+      }
+      html[data-ytao-compact] [data-ytao-spacer] { padding: 0 !important; height: var(--ytao-ph) !important; min-height: 0 !important; aspect-ratio: auto !important; }
+      html[data-ytao-compact] [data-ytao-spacerpad] { padding-top: var(--ytao-ph) !important; }
+      html[data-ytao-compact] .html5-video-player .html5-video-container {
+        background: #000 var(--ytao-thumb) center / cover no-repeat !important;
+      }
+      html[data-ytao-compact] .html5-video-player .html5-video-container::after {
+        content: ""; position: absolute; inset: 0; background: rgba(0,0,0,.35); pointer-events: none;
+      }
+    }
+    /* (6) OLED black (only applied when YouTube is already in dark theme) */
+    html[data-ytao-oled], html[data-ytao-oled] body {
+      background: #000 !important;
+      --yt-spec-base-background: #000 !important; --yt-spec-general-background-a: #000 !important;
+      --yt-spec-general-background-b: #000 !important; --yt-spec-brand-background-solid: #000 !important;
+      --yt-spec-brand-background-primary: #000 !important;
+    }
+    html[data-ytao-oled] :is(ytm-app, ytd-app, ytm-mobile-topbar-renderer, .mobile-topbar-header, ytm-pivot-bar-renderer,
+      ytm-browse, ytm-watch, ytm-search, ytm-single-column-watch-next-results-renderer, ytm-section-list-renderer,
+      ytm-item-section-renderer, ytm-rich-grid-renderer, .player-container) { background-color: #000 !important; }
+    html[data-ytao-oled] #ytao-panel { background: #000; border-color: rgba(255,255,255,.2); }
+    html[data-ytao-oled] #ytao-desc { background: rgba(255,255,255,.07); }
+  `);
+
   // Feed / page ad cleanup (selectors from EasyList's YouTube section)
   if (settings.feedClean) {
     GM_addStyle(`
@@ -1374,9 +1511,9 @@
   // Compact multi-column feeds
   GM_addStyle(`
     [data-ytao-hide] { display: none !important; }
-    html[data-ytao-grid="2"] { --ytao-cols: 2; --ytao-zoom: .92; }
-    html[data-ytao-grid="3"] { --ytao-cols: 3; --ytao-zoom: .76; }
-    html[data-ytao-grid="4"] { --ytao-cols: 4; --ytao-zoom: .66; }
+    html[data-ytao-grid="2"] { --ytao-cols: 2; --ytao-zoom: .95; }
+    html[data-ytao-grid="3"] { --ytao-cols: 3; --ytao-zoom: .82; }
+    html[data-ytao-grid="4"] { --ytao-cols: 4; --ytao-zoom: .72; }
     @media (orientation: landscape) and (min-width: 640px) {
       html[data-ytao-grid="2"] { --ytao-cols: 4; }
       html[data-ytao-grid="3"] { --ytao-cols: 5; }
@@ -1385,10 +1522,11 @@
     html[data-ytao-grid] [data-ytao-gridp] {
       display: grid !important;
       grid-template-columns: repeat(var(--ytao-cols), minmax(0, 1fr)) !important;
-      column-gap: 8px !important; row-gap: 14px !important;
-      padding-left: 8px !important; padding-right: 8px !important;
+      column-gap: 6px !important; row-gap: 14px !important;
+      padding-left: calc(6px + env(safe-area-inset-left, 0px)) !important; padding-right: calc(6px + env(safe-area-inset-right, 0px)) !important;
       box-sizing: border-box !important; width: auto !important; max-width: none !important;
       align-items: start !important;
+      overflow-x: clip !important; /* 44 pt tap areas on edge cards must not widen the page */
     }
     html[data-ytao-grid] [data-ytao-gridp] > * { grid-column: 1 / -1; }
     html[data-ytao-grid] [data-ytao-gridrow] { display: contents !important; }
@@ -1416,12 +1554,17 @@
     html[data-ytao-grid] [data-ytao-card] :is(.media-item-menu, [data-ytao-menu]) {
       position: absolute !important; top: 3px !important; right: 3px !important; left: auto !important; bottom: auto !important;
       z-index: 1 !important; margin: 0 !important; padding: 0 !important; width: 26px !important; height: 26px !important;
-      min-width: 0 !important; min-height: 0 !important; overflow: hidden !important;
+      min-width: 0 !important; min-height: 0 !important; overflow: visible !important;
       display: flex !important; align-items: center !important; justify-content: center !important;
       background: rgba(0,0,0,.45) !important; border-radius: 999px !important; color: #fff !important;
     }
+    /* the real button gets a 54px (= 44 pt after card scaling) invisible hit area centred on the dot */
+    html[data-ytao-grid] [data-ytao-card] :is(.media-item-menu, [data-ytao-menu]) button {
+      position: absolute !important; left: 50% !important; top: 50% !important; transform: translate(-50%, -50%) !important;
+      width: 54px !important; height: 54px !important; border-radius: 50% !important;
+    }
     /* shrink YouTube's 40-48px icon button inside it (the whole 26px circle stays tappable) */
-    html[data-ytao-grid] [data-ytao-card] :is(.media-item-menu, [data-ytao-menu]) :is(ytm-menu-renderer, ytm-menu, button, yt-button-shape, .yt-spec-button-shape-next, c3-icon, yt-icon) {
+    html[data-ytao-grid] [data-ytao-card] :is(.media-item-menu, [data-ytao-menu]) :is(ytm-menu-renderer, ytm-menu, yt-button-shape, c3-icon, yt-icon) {
       width: 26px !important; height: 26px !important; min-width: 0 !important; min-height: 0 !important;
       padding: 0 !important; margin: 0 !important; background: transparent !important; border: 0 !important;
       display: flex !important; align-items: center !important; justify-content: center !important; font-size: 16px !important;
@@ -1621,12 +1764,26 @@
     }
   }
 
+  // OLED black: only when YouTube is in dark theme (light text), so light theme is never touched
+  function applyOled() {
+    let dark = false;
+    if (settings.oledBlack && document.body) {
+      if (root.hasAttribute('dark') || root.hasAttribute('darker-dark-theme')) dark = true;
+      else {
+        const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(document.body).color || '');
+        if (m) dark = (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255 > 0.6;
+      }
+    }
+    if (dark !== root.hasAttribute('data-ytao-oled')) { if (dark) root.setAttribute('data-ytao-oled', ''); else root.removeAttribute('data-ytao-oled'); }
+  }
+
   let layoutQueued = false;
   function layoutPass() {
     layoutQueued = false;
     try { if (settings.noShorts) sweepShorts(); } catch (e) { }
     try { if (settings.hideMembers) sweepMembers(); } catch (e) { }
     try { applyGrid(); } catch (e) { }
+    try { applyOled(); } catch (e) { }
   }
   function queueLayout() {
     if (layoutQueued) return;
@@ -1701,6 +1858,7 @@
   }
   function sbUnmute() {
     if (sb.muting) { try { sb.muting.v.muted = sb.muting.prev; } catch (e) { } sb.muting = null; }
+    root.removeAttribute('data-ytao-sbmute');
   }
   async function sbLoad(vid) {
     sb.vid = vid; sb.segs = []; sb.count = 0; sb.err = ''; sb.done.clear(); sbUnmute();
@@ -1743,7 +1901,7 @@
         if (s.action === 'mute') inMute = s;
       }
     }
-    if (inMute && !sb.muting) { sb.muting = { v, prev: v.muted }; v.muted = true; toast('🔇 Muting ' + (SB_NAMES[inMute.cat] || inMute.cat)); }
+    if (inMute && !sb.muting) { sb.muting = { v, prev: v.muted }; v.muted = true; root.setAttribute('data-ytao-sbmute', '1'); toast('🔇 Muting ' + (SB_NAMES[inMute.cat] || inMute.cat)); }
     else if (!inMute && sb.muting) sbUnmute();
   }
   if (settings.sponsorBlock !== 'off') {
@@ -1778,6 +1936,9 @@
     GM_registerMenuCommand('📝 Always show full description: ' + st(settings.expandDesc), () => toggle('expandDesc', true));
     GM_registerMenuCommand('👑 Hide members-only videos: ' + st(settings.hideMembers), () => toggle('hideMembers', true));
     GM_registerMenuCommand('📅 Exact upload dates (DD/MM/YYYY): ' + st(settings.exactDates), () => toggle('exactDates', true));
+    GM_registerMenuCommand('📏 Compact player in Audio mode: ' + st(settings.compactPlayer), () => toggle('compactPlayer', true));
+    GM_registerMenuCommand('⚫ OLED black: ' + st(settings.oledBlack), () => toggle('oledBlack', true));
+    GM_registerMenuCommand('🔊 Auto-unmute on first tap: ' + st(settings.autoUnmute), () => toggle('autoUnmute', true));
     GM_registerMenuCommand('⚙️ Strict audio-only stream request: ' + st(settings.strict), () => toggle('strict', true));
     GM_registerMenuCommand('⚙️ 144p video clamp (fallback): ' + st(settings.clamp), () => toggle('clamp', true));
     GM_registerMenuCommand('⚙️ Force MSE / hide native HLS: ' + st(settings.forceMSE), () => toggle('forceMSE', true));
@@ -1801,13 +1962,20 @@
     diag.hidden = !show;
   }
 
+  // offsets are stored relative to the safe area (Dynamic Island side in landscape, home indicator)
+  function setPillPos(r, b) {
+    r = Math.max(0, Math.min(r, innerWidth - 60));
+    b = Math.max(0, Math.min(b, innerHeight - 50));
+    pill.dataset.r = r; pill.dataset.b = b;
+    pill.style.right = 'calc(' + r + 'px + env(safe-area-inset-right, 0px))';
+    pill.style.bottom = 'calc(' + b + 'px + env(safe-area-inset-bottom, 0px))';
+  }
   function placePill() {
     if (!pill) return;
     const pos = safeGet(POS_KEY, null);
     const r = pos && typeof pos.right === 'number' ? pos.right : 12;
     const b = pos && typeof pos.bottom === 'number' ? pos.bottom : 140;
-    pill.style.right = Math.max(0, Math.min(r, innerWidth - 60)) + 'px';
-    pill.style.bottom = Math.max(0, Math.min(b, innerHeight - 40)) + 'px';
+    setPillPos(r, b);
     if (panel && !panel.hidden) placePanel();
   }
 
@@ -1857,6 +2025,7 @@
   function renderPanel() {
     if (!panel) return;
     panel.textContent = '';
+    panel.appendChild(el('div', 'ytao-p-grab'));
     const head = el('div', 'ytao-p-head');
     const [lbl] = pillLabel();
     head.appendChild(el('span', 'ytao-p-title', lbl));
@@ -1909,7 +2078,6 @@
 
   function placePanel() {
     const r = pill.getBoundingClientRect();
-    panel.style.right = Math.max(8, innerWidth - r.right) + 'px';
     const h = panel.offsetHeight;
     if (r.top - 8 >= h + 8) { panel.style.bottom = (innerHeight - r.top + 8) + 'px'; panel.style.top = 'auto'; }
     else { panel.style.top = Math.min(r.bottom + 8, Math.max(8, innerHeight - h - 8)) + 'px'; panel.style.bottom = 'auto'; }
@@ -1959,6 +2127,30 @@
     root.appendChild(diag);
     root.appendChild(panel);
     root.appendChild(pill);
+    // swipe the sheet down to dismiss (grab bar / header area)
+    let swY = null;
+    panel.addEventListener('pointerdown', (e) => {
+      const t = e.target;
+      if (!t || !(t.closest('.ytao-p-head') || t.closest('.ytao-p-grab')) || t.closest('button')) return;
+      swY = e.clientY;
+      panel.style.transition = 'none';
+      try { panel.setPointerCapture(e.pointerId); } catch (err) { }
+    });
+    panel.addEventListener('pointermove', (e) => {
+      if (swY === null) return;
+      const dy = Math.max(0, e.clientY - swY);
+      panel.style.transform = 'translateY(' + dy + 'px)';
+    });
+    const swEnd = (e) => {
+      if (swY === null) return;
+      const dy = e.clientY - swY;
+      swY = null;
+      panel.style.transition = '';
+      panel.style.transform = '';
+      if (dy > 70) closePanel();
+    };
+    panel.addEventListener('pointerup', swEnd);
+    panel.addEventListener('pointercancel', swEnd);
     placePill();
     refreshPill();
 
@@ -1966,7 +2158,7 @@
     pill.addEventListener('pointerdown', (e) => {
       down = true; dragging = false; longPressed = false;
       sx = e.clientX; sy = e.clientY;
-      sr = parseFloat(pill.style.right) || 12; sbm = parseFloat(pill.style.bottom) || 140;
+      sr = parseFloat(pill.dataset.r) || 12; sbm = parseFloat(pill.dataset.b) || 140;
       try { pill.setPointerCapture(e.pointerId); } catch (err) { }
       clearTimeout(lpTimer);
       lpTimer = setTimeout(() => { if (down && !dragging) { longPressed = true; showDiag(diag.hidden); } }, 600);
@@ -1977,8 +2169,7 @@
       const dx = e.clientX - sx, dy = e.clientY - sy;
       if (!dragging && Math.hypot(dx, dy) > 8) { dragging = true; clearTimeout(lpTimer); }
       if (dragging) {
-        pill.style.right = Math.max(0, Math.min(sr - dx, innerWidth - pill.offsetWidth)) + 'px';
-        pill.style.bottom = Math.max(0, Math.min(sbm - dy, innerHeight - pill.offsetHeight)) + 'px';
+        setPillPos(Math.min(sr - dx, innerWidth - pill.offsetWidth), Math.min(sbm - dy, innerHeight - pill.offsetHeight));
         if (!panel.hidden) placePanel();
       }
       e.preventDefault(); e.stopPropagation();
@@ -1986,7 +2177,7 @@
     const end = (e) => {
       if (!down) return;
       down = false; clearTimeout(lpTimer);
-      if (dragging) GM_setValue(POS_KEY, { right: parseFloat(pill.style.right), bottom: parseFloat(pill.style.bottom) });
+      if (dragging) GM_setValue(POS_KEY, { right: parseFloat(pill.dataset.r), bottom: parseFloat(pill.dataset.b) });
       else if (!longPressed && e.type === 'pointerup') { if (panel.hidden) openPanel(); else closePanel(); }
       e.preventDefault(); e.stopPropagation();
     };
