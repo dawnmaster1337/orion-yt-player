@@ -53,10 +53,11 @@ The home of the project is a **private** GitHub repo (`git remote get-url origin
 - **CI** (`.github/workflows/test.yml`) runs `scripts/test.sh` on every push to `main` and on every PR. It is green only in mocks, so the PR description must say what's verified on device and what isn't.
 - **Releases** (`.github/workflows/release.yml`): after the merge, tag `vX.Y.Z` (it must equal `@version`) and push the tag. CI creates a GitHub release with the `.user.js` and the zip attached, using the notes from `CHANGELOG.md`. Tags `v1.1.0`…`v1.7.6` predate the repo.
 - **Accounts:** this machine has two GitHub logins and the active `gh` account is not the repo owner. Don't switch it. Prefix `gh` with the owner's token: `GH_TOKEN="$(gh auth token --user "$(git remote get-url origin | cut -d/ -f4)")" gh pr create …`. `git push` already goes as the owner through a repo-local credential helper in `.git/config`.
+- **Commit in UTC:** `TZ=UTC git commit …`, so commit times don't carry the local timezone. Commit metadata stays `Claude <noreply@anthropic.com>` (repo-local `user.name`/`user.email`).
 - **Builds for testing before merge:** hand the owner the branch's `.user.js` as before (or the CI artifact). Don't tag unconfirmed builds.
 
 **Release checklist:**
-1. Work on a branch. Bump `@version`: a patch bump for fixes, a minor bump for features. Keep `@name` and `@namespace` unchanged: Violentmonkey matches on those to *replace* the installed script instead of adding a duplicate.
+1. Work on a branch. Bump `@version`: a patch bump for fixes, a minor bump for features. Keep `@name` and `@namespace` unchanged: Violentmonkey matches on those to *replace* the installed script instead of adding a duplicate. (1.7.8 changed `@namespace` once, to the repo URL.)
 2. Add a `CHANGELOG.md` entry.
 3. Run `scripts/test.sh` until it prints ALL GREEN. When behaviour changes on purpose, update the expectations in `tests/jsdom/harness*.js` and `tests/browser/check.py`.
 4. Run `scripts/build-zip.sh`.
