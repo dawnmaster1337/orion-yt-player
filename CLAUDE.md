@@ -53,6 +53,7 @@ The home of the project is a **private** GitHub repo (`git remote get-url origin
 - **CI** (`.github/workflows/test.yml`) runs `scripts/test.sh` on every push to `main` and on every PR. It is green only in mocks, so the PR description must say what's verified on device and what isn't.
 - **Releases** (`.github/workflows/release.yml`): after the merge, tag `vX.Y.Z` (it must equal `@version`) and push the tag. CI creates a GitHub release with the `.user.js` and the zip attached, using the notes from `CHANGELOG.md`. Tags `v1.1.0`…`v1.7.6` predate the repo.
 - **Accounts:** this machine has two GitHub logins and the active `gh` account is not the repo owner. Don't switch it. Prefix `gh` with the owner's token: `GH_TOKEN="$(gh auth token --user "$(git remote get-url origin | cut -d/ -f4)")" gh pr create …`. `git push` already goes as the owner through a repo-local credential helper in `.git/config`.
+- **Merge from the CLI, not GitHub's merge button:** `git switch main && git merge --ff-only <branch> && git push`, which closes the PR as merged. A merge made on GitHub writes a commit with the account's timezone and email; a fast-forward writes none. Rebase the branch onto `main` first if it isn't a fast-forward.
 - **Commit in UTC:** `TZ=UTC git commit …`, so commit times don't carry the local timezone. Commit metadata stays `Claude <noreply@anthropic.com>` (repo-local `user.name`/`user.email`).
 - **Builds for testing before merge:** hand the owner the branch's `.user.js` as before (or the CI artifact). Don't tag unconfirmed builds.
 
