@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Audio-Only + Background Play (Orion iOS)
 // @namespace    https://github.com/dawnmaster1337/orion-yt-player
-// @version      1.4.0
+// @version      1.5.1
 // @description  Audio-only YouTube for Orion on iPhone/iPad: strips the video stream, background / screen-locked play, lock-screen controls, tap-to-expand control panel (audio/video mode, audio + video quality), ad removal + auto-skip, built-in SponsorBlock, no Shorts anywhere, compact multi-column feeds, always-expanded descriptions, live streams fall back to video.
 // @author       orion-yt-player
 // @match        https://m.youtube.com/*
@@ -69,6 +69,8 @@
     gridScope: 'all',      // 'feeds' = home/subscriptions/channels, 'all' = + search, history, watch-page suggestions
     declutter: true,       // drop Playables, community-post and "Breaking news" shelves from feeds
     expandDesc: true,      // full description always visible under the video
+    hideMembers: true,     // hide "Members only" / "Members first" videos you can't play
+    exactDates: true,      // DD/MM/YYYY instead of "4 yr ago" (feeds: one small cached lookup per visible video)
     videoCap: 'auto',      // max video quality when Mode is Video: 'auto' | '720' | '480' | '360' (saves data)
   };
   const KEY = 'settings';
@@ -101,6 +103,7 @@
     const getDesc = OP.getOwnPropertyDescriptor;
     const getProto = OP.getPrototypeOf;
     const now = () => w.Date.now();
+    const nativeFetch = w.fetch && w.fetch.bind(w);
 
     const state = {
       realm: cfg.realm, fakeSB: 0, realSB: 0, droppedBytes: 0, mseKind: '',
@@ -344,6 +347,8 @@
 
     // ---- Feed pruning: Shorts + clutter removed from YouTube's data before it renders ----
     const SHORTS_ONLY = { reelShelfRenderer: 1, shortsLockupViewModel: 1, shortsLockupViewModelV2: 1, reelItemRenderer: 1 };
+    const RE_MEMBERS_ITEM = /MEMBERS_ONLY|"(simpleText|text|label|content)":"Members (only|first)"/;
+    const RE_MEMBERS_SHELF = /"(simpleText|text|content)":"Members[- ]only videos"/;
     const VIDEO_WRAPPERS = { richItemRenderer: 1, videoRenderer: 1, videoWithContextRenderer: 1, compactVideoRenderer: 1, gridVideoRenderer: 1, lockupViewModel: 1, playlistVideoRenderer: 1 };
     const SECTION_WRAPPERS = { richSectionRenderer: 1, gridShelfViewModel: 1, shelfRenderer: 1, horizontalCardListRenderer: 1 };
     const RE_SHORT_ITEM = /"reelWatchEndpoint"|"url":"\/shorts\//;
@@ -357,6 +362,8 @@
       const keys = Object.keys(el);
       if (!keys.length || keys.length > 3) return '';
       const k = keys[0];
+      let cached = null;
+      const strOf = (o) => (cached !== null ? cached : (cached = (() => { try { return JSON.stringify(o) || ''; } catch (e) { return ''; } })()));
       if (cfg.noShorts) {
         if (SHORTS_ONLY[k]) return 'shorts';
         if (VIDEO_WRAPPERS[k] && RE_SHORT_ITEM.test(strOf(el))) return 'shorts';
@@ -368,6 +375,10 @@
           const url = t.endpoint && t.endpoint.commandMetadata && t.endpoint.commandMetadata.webCommandMetadata && t.endpoint.commandMetadata.webCommandMetadata.url;
           if (t.title === 'Shorts' || (typeof url === 'string' && /\/shorts$/.test(url))) return 'shorts';
         }
+      }
+      if (cfg.hideMembers) {
+        if ((VIDEO_WRAPPERS[k] || k === 'reelItemRenderer') && RE_MEMBERS_ITEM.test(strOf(el))) return 'members';
+        if (SECTION_WRAPPERS[k] && RE_MEMBERS_SHELF.test(strOf(el))) return 'members';
       }
       if (cfg.declutter && SECTION_WRAPPERS[k] && RE_CLUTTER.test(strOf(el))) return 'clutter';
       return '';
@@ -393,16 +404,17 @@
       }
     }
     function pruneFeed(o) {
-      if (!(cfg.noShorts || cfg.declutter) || !o || typeof o !== 'object') return;
+      if (!(cfg.noShorts || cfg.declutter || cfg.hideMembers) || !o || typeof o !== 'object') return;
       let feedish = false;
       for (const k of FEED_KEYS) if (k in o) { feedish = true; break; }
       if (!feedish) return;
-      const ctx = { n: 0, shorts: 0, clutter: 0 };
+      const ctx = { n: 0, shorts: 0, clutter: 0, members: 0 };
       walkFeed(o, 0, ctx);
       if (ctx.shorts) { state.shortsRemoved += ctx.shorts; setAttr('shortsdata', state.shortsRemoved); }
       if (ctx.clutter) { state.clutterRemoved += ctx.clutter; setAttr('clutter', state.clutterRemoved); }
+      if (ctx.members) { state.membersRemoved = (state.membersRemoved || 0) + ctx.members; setAttr('members', state.membersRemoved); }
     }
-    if (cfg.noShorts || cfg.declutter) {
+    if (cfg.noShorts || cfg.declutter || cfg.hideMembers) {
       let initialData;
       if (w.ytInitialData && typeof w.ytInitialData === 'object') { try { pruneFeed(w.ytInitialData); } catch (e) { } }
       else {
@@ -440,7 +452,7 @@
       return o;
     }
 
-    if (cfg.adPrune || cfg.audioQuality !== 'auto' || (cfg.audioOnly && cfg.clamp) || cfg.noShorts || cfg.declutter) {
+    if (cfg.adPrune || cfg.audioQuality !== 'auto' || (cfg.audioOnly && cfg.clamp) || cfg.noShorts || cfg.declutter || cfg.hideMembers) {
       // JSON.parse (XHR responseText, inline data)
       const JP = w.JSON;
       const origParse = JP.parse;
@@ -993,7 +1005,7 @@
       const bits = [];
       if (det.viewCount && !isNaN(+det.viewCount)) bits.push((+det.viewCount).toLocaleString() + ' views');
       const dateStr = mf && (mf.publishDate || mf.uploadDate);
-      if (dateStr) { const dt = new w.Date(dateStr); if (!isNaN(dt)) bits.push(dt.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })); }
+      if (dateStr && fmtDate(dateStr)) bits.push(fmtDate(dateStr));
       if (bits.length) {
         const meta = d.createElement('div');
         meta.className = 'ytao-desc-meta';
@@ -1010,6 +1022,137 @@
     if (cfg.expandDesc) {
       d.addEventListener('yt-navigate-finish', () => w.setTimeout(() => renderDescription(currentVid()), 400), true);
       d.addEventListener('loadedmetadata', () => renderDescription(currentVid()), true);
+    }
+
+    // ---------------- Exact upload dates (DD/MM/YYYY) ----------------
+    // Watch page: from the player's microformat (free). Feed cards: YouTube only sends "4 years ago",
+    // so each card that scrolls into view gets one /player lookup, cached forever in localStorage.
+    function fmtDate(iso) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+      return m ? m[3] + '/' + m[2] + '/' + m[1] : '';
+    }
+    // "4 yr ago", "7 days ago", "Streamed 2 years ago", "an hour ago", "3 wk ago" ...
+    const REL_RE = /\b(?:\d+|an?|one)\s+[a-z]+\.?\s+ago\b/i;
+    const DATE_CARD_SEL = 'ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-grid-video-renderer, ytm-playlist-video-renderer, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model';
+    const DATE_STORE = 'ytao-dates-v1';
+    let dateCache = {};
+    try { dateCache = JSON.parse(w.localStorage.getItem(DATE_STORE) || '{}') || {}; } catch (e) { dateCache = {}; }
+    let dateDirty = false, dateActive = 0, datePausedUntil = 0;
+    const dateQueue = [], datePending = new Set();
+    state.datesFetched = 0;
+
+    function saveDates() {
+      if (!dateDirty) return;
+      dateDirty = false;
+      try {
+        const keys = Object.keys(dateCache);
+        if (keys.length > 4000) for (const k of keys.slice(0, keys.length - 3000)) delete dateCache[k]; // keep newest 3000
+        w.localStorage.setItem(DATE_STORE, JSON.stringify(dateCache));
+      } catch (e) { }
+    }
+    // replace the relative-time text inside an element's text nodes
+    function swapRelative(rootEl, dateText) {
+      if (!rootEl || !dateText) return false;
+      const tw = d.createTreeWalker(rootEl, 4 /* SHOW_TEXT */);
+      let n;
+      while ((n = tw.nextNode())) {
+        const v = n.nodeValue;
+        if (v && v.indexOf('ago') !== -1 && REL_RE.test(v)) { n.nodeValue = v.replace(REL_RE, dateText); return true; }
+      }
+      return false;
+    }
+    function cardVid(card) {
+      const a = card.querySelector('a[href*="watch?v="]');
+      const m = a && /[?&]v=([\w-]{11})/.exec(a.getAttribute('href') || '');
+      return m ? m[1] : '';
+    }
+    function cfgGet(k) {
+      try { if (w.ytcfg && typeof w.ytcfg.get === 'function') return w.ytcfg.get(k); } catch (e) { }
+      try { return ((w.yt && w.yt.config_) || {})[k]; } catch (e) { return undefined; }
+    }
+    function pumpDates() {
+      while (dateActive < 2 && dateQueue.length && now() >= datePausedUntil && root.getAttribute('data-ytao-hidden') !== '1') {
+        const vid = dateQueue.shift();
+        if (dateCache[vid] || !nativeFetch) { datePending.delete(vid); continue; }
+        dateActive++;
+        const key = cfgGet('INNERTUBE_API_KEY');
+        const ctx = cfgGet('INNERTUBE_CONTEXT') || { client: { clientName: 'MWEB', clientVersion: cfgGet('INNERTUBE_CLIENT_VERSION') || '2.20260101.00.00' } };
+        nativeFetch('/youtubei/v1/player?prettyPrint=false' + (key ? '&key=' + encodeURIComponent(key) : ''), {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Youtube-Client-Name': String(cfgGet('INNERTUBE_CONTEXT_CLIENT_NAME') || 2), 'X-Youtube-Client-Version': String(cfgGet('INNERTUBE_CLIENT_VERSION') || '') },
+          body: JSON.stringify({ context: ctx, videoId: vid, contentCheckOk: true, racyCheckOk: true }),
+        })
+          .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+          .then((j) => {
+            const mf = j && j.microformat && j.microformat.playerMicroformatRenderer;
+            const lb = mf && mf.liveBroadcastDetails;
+            const iso = (lb && lb.isLiveNow && lb.startTimestamp) || (mf && (mf.publishDate || mf.uploadDate)) || '';
+            if (/^\d{4}-\d{2}-\d{2}/.test(iso)) {
+              dateCache[vid] = iso.slice(0, 10); dateDirty = true;
+              state.datesFetched++; setAttr('datesfetched', state.datesFetched);
+              applyCardDates();
+            }
+          })
+          .catch((e) => { if (e === 429 || e === 403) { datePausedUntil = now() + 120000; log('date lookups paused (HTTP ' + e + ')'); } })
+          .then(() => { dateActive--; datePending.delete(vid); w.setTimeout(pumpDates, 200); });
+      }
+    }
+    function wantDate(vid) {
+      if (!vid || dateCache[vid] || datePending.has(vid)) return;
+      datePending.add(vid); dateQueue.push(vid); pumpDates();
+    }
+    // apply cached dates to every visible card that still shows relative time
+    let visibleCards = new w.Set();
+    function applyCardDates() {
+      for (const card of visibleCards) {
+        if (!card.isConnected) { visibleCards.delete(card); continue; }
+        const vid = cardVid(card);
+        if (!vid) continue;
+        if (dateCache[vid]) swapRelative(card, fmtDate(dateCache[vid]));
+        else wantDate(vid);
+      }
+    }
+    let io = null;
+    function observeCards() {
+      if (!cfg.exactDates || !w.IntersectionObserver) return;
+      if (!io) {
+        io = new w.IntersectionObserver((entries) => {
+          for (const e of entries) { if (e.isIntersecting) visibleCards.add(e.target); else visibleCards.delete(e.target); }
+          applyCardDates();
+        }, { rootMargin: '200px 0px' });
+      }
+      for (const c of d.querySelectorAll(DATE_CARD_SEL)) {
+        if (c.__ytaoDateObs) continue;
+        c.__ytaoDateObs = true;
+        io.observe(c);
+      }
+    }
+    // watch page: the "4 yr ago" under the title, from the player's own data
+    function watchPageDate(vid) {
+      if (!cfg.exactDates || !vid) return;
+      const pr = playerResponse();
+      const det = pr && pr.videoDetails;
+      if (!det || det.videoId !== vid) return;
+      const mf = pr.microformat && pr.microformat.playerMicroformatRenderer;
+      const iso = mf && (mf.publishDate || mf.uploadDate);
+      if (!iso) return;
+      dateCache[vid] = iso.slice(0, 10); dateDirty = true;
+      for (const box of d.querySelectorAll('ytm-slim-video-information-renderer, ytm-slim-video-metadata-section-renderer, ytd-watch-metadata #info-container, ytd-watch-metadata #info')) {
+        swapRelative(box, fmtDate(iso));
+      }
+    }
+    if (cfg.exactDates) {
+      let dq = false;
+      const dateScan = () => { dq = false; observeCards(); applyCardDates(); };
+      const queueScan = () => { if (!dq) { dq = true; w.setTimeout(dateScan, 250); } };
+      const start = () => {
+        dateScan();
+        try { new w.MutationObserver(queueScan).observe(d.body || root, { childList: true, subtree: true }); } catch (e) { }
+      };
+      if (d.body) start(); else d.addEventListener('DOMContentLoaded', start, { once: true });
+      w.setInterval(saveDates, 5000);
+      w.addEventListener('pagehide', saveDates);
+      d.addEventListener('yt-navigate-finish', queueScan, true);
     }
 
     // ---------------- Per-video housekeeping ----------------
@@ -1042,6 +1185,7 @@
       if (!vid) return;
       if (cfg.adSkip) watchPlayerClass();
       renderDescription(vid);
+      watchPageDate(vid);
 
       // Live -> reload once without audio-only (only if we were going to strip it)
       if (cfg.audioOnly && !isShorts() && !isBypassed(vid)) {
@@ -1100,6 +1244,7 @@
     adPrune: !!settings.adPrune, adSkip: !!settings.adSkip,
     noShorts: !!settings.noShorts, declutter: !!settings.declutter, expandDesc: !!settings.expandDesc,
     videoCap: ['720', '480', '360'].indexOf(String(settings.videoCap)) !== -1 ? +settings.videoCap : 0,
+    hideMembers: !!settings.hideMembers, exactDates: !!settings.exactDates,
   };
 
   let injectedVia = 'failed';
@@ -1228,6 +1373,7 @@
 
   // Compact multi-column feeds
   GM_addStyle(`
+    [data-ytao-hide] { display: none !important; }
     html[data-ytao-grid="2"] { --ytao-cols: 2; --ytao-zoom: .92; }
     html[data-ytao-grid="3"] { --ytao-cols: 3; --ytao-zoom: .76; }
     html[data-ytao-grid="4"] { --ytao-cols: 4; --ytao-zoom: .66; }
@@ -1251,7 +1397,8 @@
       margin: 0 !important; padding: 0 !important; zoom: var(--ytao-zoom);
     }
     /* --- card internals: give the text the full card width --- */
-    html[data-ytao-grid] [data-ytao-card] { position: relative !important; }
+    /* own stacking context: nothing inside a card can paint over the sticky player / header */
+    html[data-ytao-grid] [data-ytao-card] { position: relative !important; z-index: 0 !important; }
     html[data-ytao-grid] [data-ytao-card] ytm-media-item { margin: 0 !important; padding: 0 !important; }
     html[data-ytao-grid] [data-ytao-card] :is(.details, .upper-details) {
       position: static !important; margin: 6px 0 0 !important; padding: 0 !important;
@@ -1267,9 +1414,20 @@
     html[data-ytao-grid="4"] [data-ytao-card] :is(a[href^="/@"], a[href^="/channel/"]):has(img) { display: none !important; }
     /* ⋮ menu floats on the thumbnail's top-right corner instead of eating a text column */
     html[data-ytao-grid] [data-ytao-card] :is(.media-item-menu, [data-ytao-menu]) {
-      position: absolute !important; top: 4px !important; right: 4px !important; left: auto !important; bottom: auto !important;
-      z-index: 3 !important; margin: 0 !important; width: auto !important; height: auto !important;
-      background: rgba(0,0,0,.55) !important; border-radius: 999px !important; color: #fff !important;
+      position: absolute !important; top: 3px !important; right: 3px !important; left: auto !important; bottom: auto !important;
+      z-index: 1 !important; margin: 0 !important; padding: 0 !important; width: 26px !important; height: 26px !important;
+      min-width: 0 !important; min-height: 0 !important; overflow: hidden !important;
+      display: flex !important; align-items: center !important; justify-content: center !important;
+      background: rgba(0,0,0,.45) !important; border-radius: 999px !important; color: #fff !important;
+    }
+    /* shrink YouTube's 40-48px icon button inside it (the whole 26px circle stays tappable) */
+    html[data-ytao-grid] [data-ytao-card] :is(.media-item-menu, [data-ytao-menu]) :is(ytm-menu-renderer, ytm-menu, button, yt-button-shape, .yt-spec-button-shape-next, c3-icon, yt-icon) {
+      width: 26px !important; height: 26px !important; min-width: 0 !important; min-height: 0 !important;
+      padding: 0 !important; margin: 0 !important; background: transparent !important; border: 0 !important;
+      display: flex !important; align-items: center !important; justify-content: center !important; font-size: 16px !important;
+    }
+    html[data-ytao-grid] [data-ytao-card] :is(.media-item-menu, [data-ytao-menu]) :is(svg, .yt-icon-shape, yt-icon-shape, img) {
+      width: 16px !important; height: 16px !important;
     }
     /* title: 3 lines, same font size */
     html[data-ytao-grid] [data-ytao-card] :is(h3, h4, [role="heading"], .media-item-headline) {
@@ -1341,6 +1499,8 @@
       'Ads:              removal ' + onoff(settings.adPrune) + ' (' + (attr('pruned') || 0) + ' stripped) | auto-skip ' + onoff(settings.adSkip) + ' (' + (attr('skipped') || 0) + ' skipped) | feed ' + onoff(settings.feedClean),
       'SponsorBlock:     ' + SB_LABEL[settings.sponsorBlock] + ' | segments: ' + sb.count + ' | skipped: ' + sb.skipped + (sb.err ? ' | error: ' + sb.err : ''),
       'No Shorts:        ' + onoff(settings.noShorts) + ' | removed from data: ' + (attr('shortsdata') || 0) + ' | hidden on page: ' + layout.shortsHidden,
+      'Members-only:     ' + onoff(settings.hideMembers) + ' | removed from data: ' + (attr('members') || 0) + ' | hidden on page: ' + (layout.membersHidden || 0),
+      'Exact dates:      ' + onoff(settings.exactDates) + ' | looked up this session: ' + (attr('datesfetched') || 0),
       'Layout:           ' + (settings.gridCols > 1 ? settings.gridCols + ' columns (' + (settings.gridScope === 'all' ? 'everywhere' : 'feeds only') + ')' : 'YouTube default') + ' | grids found: ' + layout.gridBoxes + ' | declutter ' + onoff(settings.declutter) + ' (' + (attr('clutter') || 0) + ' shelves)',
       '',
       'Orion: Settings → Browsing → Enable Background Audio must be ON.',
@@ -1384,6 +1544,27 @@
     }
     const id = location.pathname.indexOf('/shorts/') === 0 && shortsId(location.pathname);
     if (id) location.replace('/watch?v=' + id);
+  }
+
+
+  // Members-only / Members-first: page-level backup for anything the data filter missed
+  const MEMBER_BADGES = ['.badge-style-type-members-only', '[aria-label*="Members only" i]', '[aria-label*="Members first" i]'];
+  const MEMBER_BADGE_NEW = MEMBER_BADGES.map((x) => x + ':not([data-ytao-mx])').join(', ');
+  const BADGE_TEXT_NEW = ['ytm-badge', 'badge-shape', 'yt-badge-shape', '.badge', 'ytm-badge-supported-renderer'].map((x) => x + ':not([data-ytao-mx])').join(', ');
+  const MEMBER_BOX = CARD_SEL + ', yt-lockup-view-model, ytm-playlist-video-renderer, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer';
+  layout.membersHidden = 0;
+  function hideMemberCard(badge) {
+    const box = badge.closest(MEMBER_BOX);
+    if (box && !box.hasAttribute('data-ytao-hide')) { box.setAttribute('data-ytao-hide', ''); layout.membersHidden++; }
+  }
+  function sweepMembers() {
+    for (const b of document.querySelectorAll(MEMBER_BADGE_NEW)) { b.setAttribute('data-ytao-mx', ''); hideMemberCard(b); }
+    for (const b of document.querySelectorAll(BADGE_TEXT_NEW)) {
+      const t = (b.textContent || '').trim();
+      if (!t) continue; // not rendered yet - look again next pass
+      b.setAttribute('data-ytao-mx', '');
+      if (/^Members (only|first)$/i.test(t)) hideMemberCard(b);
+    }
   }
 
   function gridPage() {
@@ -1444,6 +1625,7 @@
   function layoutPass() {
     layoutQueued = false;
     try { if (settings.noShorts) sweepShorts(); } catch (e) { }
+    try { if (settings.hideMembers) sweepMembers(); } catch (e) { }
     try { applyGrid(); } catch (e) { }
   }
   function queueLayout() {
@@ -1594,6 +1776,8 @@
     GM_registerMenuCommand('▦ Columns apply to: ' + (settings.gridScope === 'all' ? 'Everywhere' : 'Feeds only'), () => cycle('gridScope', ['feeds', 'all']));
     GM_registerMenuCommand('🧹 Declutter feeds (Playables, posts, news): ' + st(settings.declutter), () => toggle('declutter', true));
     GM_registerMenuCommand('📝 Always show full description: ' + st(settings.expandDesc), () => toggle('expandDesc', true));
+    GM_registerMenuCommand('👑 Hide members-only videos: ' + st(settings.hideMembers), () => toggle('hideMembers', true));
+    GM_registerMenuCommand('📅 Exact upload dates (DD/MM/YYYY): ' + st(settings.exactDates), () => toggle('exactDates', true));
     GM_registerMenuCommand('⚙️ Strict audio-only stream request: ' + st(settings.strict), () => toggle('strict', true));
     GM_registerMenuCommand('⚙️ 144p video clamp (fallback): ' + st(settings.clamp), () => toggle('clamp', true));
     GM_registerMenuCommand('⚙️ Force MSE / hide native HLS: ' + st(settings.forceMSE), () => toggle('forceMSE', true));
