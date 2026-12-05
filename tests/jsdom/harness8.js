@@ -1,5 +1,5 @@
 // v1.7.8: locked-screen diagnostics (Details -> "Locked screen") for track changes that stall until unlock
-//   node harness8.js <script.user.js> lock-stall | lock-ok | lock-quiet
+//   node harness8.js <script.user.js> lock-stall | lock-ok | lock-quiet | autoplay-sound | autoplay-paused | autoplay-off | autoplay-stop
 const fs = require('fs');
 const nodeCrypto = require('crypto');
 const { JSDOM, VirtualConsole } = require('jsdom');
@@ -121,6 +121,66 @@ const PLAYER = `<div id="movie_player" class="html5-video-player"><div class="ht
     ok(!/^Last lock/.test(t), 'no verdict without a track change');
     ok(!/ended|playing/.test(t), 'preview element events ignored');
     ok(/locked/.test(t) && /unlocked after \d+ s/.test(t), 'lock and unlock logged');
+    noErrors(logs);
+  }
+
+  // Fresh page load: YouTube autoplays muted (iOS needs a tap for sound). The script unmutes at once, once per video.
+  if (MODE === 'autoplay-sound' || MODE === 'autoplay-paused' || MODE === 'autoplay-off') {
+    const settings = MODE === 'autoplay-off' ? { autoUnmute: false, noAutoplay: false } : { noAutoplay: false };
+    const { w, logs } = setup('https://m.youtube.com/watch?v=autoPlay001', PLAYER, settings, lockable);
+    const a = w.document.querySelector('audio');
+    const p = w.document.getElementById('movie_player');
+    let unMuteCalls = 0; p.unMute = () => { unMuteCalls++; };
+    let paused = false;
+    Object.defineProperty(a, 'paused', { configurable: true, get: () => paused });
+    a.muted = true;
+    await tick(50);
+    // WebKit pauses a muted autoplay that is un-muted without a gesture
+    if (MODE === 'autoplay-paused') a.addEventListener('volumechange', () => { if (!a.muted) paused = true; });
+    fire(w, a, 'playing');
+    await tick(700);
+    const attr = w.document.documentElement.getAttribute('data-ytao-autounmute') || '';
+    if (MODE === 'autoplay-off') {
+      ok(a.muted === true && unMuteCalls === 0, 'Auto-unmute off: muted autoplay left alone');
+    } else {
+      ok(a.muted === false && unMuteCalls === 1, 'muted autoplay unmuted at once (player.unMute + element)');
+      ok(attr === 'autoPlay001 started muted, ' + (MODE === 'autoplay-paused' ? 'paused by the browser: tap play for sound' : 'playing with sound'), 'Details result: ' + attr);
+      // you mute it yourself; YouTube fires playing again (seek / buffering): stays muted
+      a.muted = true; paused = false;
+      fire(w, a, 'playing'); await tick(700);
+      ok(a.muted === true && unMuteCalls === 1, 'your own mute sticks (no second automatic unmute)');
+    }
+    if (MODE !== 'autoplay-off') {
+      // SPA move to the next video, still before any tap: tried once for that video too
+      w.history.pushState({}, '', '/watch?v=autoPlay002'); a.muted = true; paused = false;
+      fire(w, a, 'playing'); await tick(700);
+      ok(a.muted === false && unMuteCalls === 2, 'next video before any tap: unmuted once');
+      a.muted = false; fire(w, a, 'playing'); await tick(50);
+      w.history.pushState({}, '', '/watch?v=autoPlay003'); fire(w, a, 'playing'); await tick(50);
+      ok(/autoPlay003 started with sound/.test(w.document.documentElement.getAttribute('data-ytao-autounmute') || ''), 'a video that starts with sound is reported too');
+    }
+    // a muted preview element is never touched
+    const prev = w.document.createElement('video'); prev.muted = true; w.document.body.appendChild(prev);
+    fire(w, prev, 'playing'); await tick(50);
+    ok(prev.muted === true, 'other media (previews) left muted');
+    noErrors(logs);
+  }
+
+  // Default: no autoplay on page load. Before any tap, a watch page that starts by itself is paused (max 3 times).
+  if (MODE === 'autoplay-stop') {
+    const { w, logs } = setup('https://m.youtube.com/watch?v=autoStop001', PLAYER, {}, lockable);
+    const a = w.document.querySelector('audio');
+    const p = w.document.getElementById('movie_player');
+    let pv = 0, unMuteCalls = 0; p.pauseVideo = () => { pv++; }; p.unMute = () => { unMuteCalls++; };
+    a.muted = true;
+    await tick(50);
+    fire(w, a, 'playing');
+    await tick(20);
+    ok(pv === 1, 'autoplay on page load paused via player.pauseVideo');
+    ok(a.muted === true && unMuteCalls === 0, 'not unmuted (your tap on play gives sound)');
+    ok((w.document.documentElement.getAttribute('data-ytao-autoplay') || '') === 'autoStop001 stopped (no autoplay): tap play', 'Details shows it was stopped');
+    for (let i = 0; i < 4; i++) fire(w, a, 'playing');
+    ok(pv === 3, 'YouTube retrying is not fought forever (3 pauses, got ' + pv + ')');
     noErrors(logs);
   }
 

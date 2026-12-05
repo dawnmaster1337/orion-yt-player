@@ -38,6 +38,7 @@ if r:
     expect('sheet closes on swipe-down', r['sheet_after_swipe_open'], False)
     expect('sheet clear of 96pt bottom toolbar after a change', r['after_change']['clearOfToolbar'], True)
     expect('Apply button tappable', r['after_change']['applyHittable'], True)
+    expect('opening the sheet does not open Details (ghost click)', r['diag_closed_after_open'], True)
     expect('page errors', r['errors'], [])
 
 print('== iphone_test_ovf.py (no horizontal overflow)')
@@ -120,6 +121,19 @@ if r:
     expect('visible again: time label caught up', r['visible_again_time']['time'], '3:12 / 3:00:04')
     expect('hidden: av / compact not rewritten', [r['hidden_av']['av'], r['hidden_av']['compact']], ['audio', '1'])
     expect('visible again: av / compact updated', [r['visible_again_av']['av'], r['visible_again_av']['compact']], ['video', None])
+    expect('page errors', r['errors'], [])
+
+print('== autoplay_test.py (no autoplay: a watch page that starts before the first tap is paused; real <audio>)')
+r = run('autoplay_test.py')
+if r:
+    expect('muted autoplay started (harness sanity)', [r['default']['start'], r['noAutoplay_off']['start']], ['playing', 'playing'])
+    expect('noAutoplay on: autoplay stopped', r['default']['before_tap']['paused'], True)
+    expect('noAutoplay on: pauseVideo() used', r['default']['before_tap']['pv'], lambda v: v >= 1)
+    expect('noAutoplay on: data-ytao-autoplay', r['default']['before_tap']['attr'], 'AutoPlay001 stopped (no autoplay): tap play')
+    expect('noAutoplay on: play after first tap', r['default']['replay'], 'ok')
+    expect('noAutoplay on: keeps playing after first tap', r['default']['after_tap']['paused'], False)
+    expect('noAutoplay off: keeps playing', r['noAutoplay_off']['before_tap']['paused'], False)
+    expect('noAutoplay off: no data-ytao-autoplay', r['noAutoplay_off']['before_tap']['attr'], None)
     expect('page errors', r['errors'], [])
 
 print(f'== browser checks: {"all passed" if not fails else str(fails) + " failed"}')

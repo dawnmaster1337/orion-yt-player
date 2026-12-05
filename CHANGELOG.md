@@ -2,6 +2,14 @@
 
 Entries before 1.6 are reconstructed from the development chat. Git tags hold the exact files for 1.1.0, 1.2.1, 1.4.0, 1.5.1, 1.6.0 and 1.7.6.
 
+## 1.7.9
+- **New: no autoplay when a watch page opens** (default on; panel row "Autoplay on open", and in the Violentmonkey menu). Until your first tap on the page, the script pauses YouTube's own start, so nothing plays or downloads until you press play, and your tap gives sound. Videos you pick afterwards, and the next track in a playlist or Up next (including on a locked phone), still play by themselves; YouTube's own Autoplay switch still decides whether the next video starts. Details: "Autoplay on open".
+- **Fix (when Autoplay on open is On):** a fresh page load autoplayed with no sound until you paused and played again. iOS lets a page autoplay only muted, and the script used to wait for your first tap to unmute. Now, until your first tap on the page, it unmutes the moment a muted autoplay starts. If iOS allows sound, it keeps playing with sound. If not, WebKit pauses it ("becomes un-muted without a user gesture, playback will pause"), and your first tap on play starts with sound. After your first tap, muted videos are left to the first-tap unmute, so a mute you chose is never undone, and a muted next track on a locked phone isn't paused. Part of the Auto-unmute setting.
+- **Fix:** if you muted with YouTube's own button, your next tap anywhere unmuted it again. A tap while a video plays with sound now uses up that video's one automatic unmute, so a mute you choose afterwards sticks.
+- **Fix:** opening the panel from the pill could also open Details (or press whatever row sat under the pill). The tap's own follow-up click at the same spot is now ignored. Found when the new row made the sheet taller.
+- Details: "Auto-unmute: … last muted autoplay" shows how each video started (with sound / muted, and what happened).
+- Tests: harness8 autoplay-stop / autoplay-sound / autoplay-paused / autoplay-off, autoplay_test.py (real Chromium media element). Independent review folded in. Unverified on device: Chromium doesn't pause on unmute, so the paused path is mocked.
+
 ## 1.7.8
 Diagnostics for a tester's report (06/12/2026): with the phone locked, a playlist's next track kept the old title at 0:00 and only played after unlock. Device behaviour unconfirmed.
 - **Details → "Locked screen"** (clock time): lock and unlock, the player's media events while locked (ended, emptied, loadstart, loadedmetadata, playing, waiting, stalled, error), the page moving to a new video id, lock-screen title changes, gaps where no script timer ran (page suspended), and animation-frame jobs held until unlock. The first line is a verdict for the last locked track change: started while locked (and how long after the previous ended) or did NOT start until unlock.

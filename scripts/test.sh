@@ -48,6 +48,10 @@ run "no date lookup: mixes, undated"    node harness7.js "$S" dates-skip
 run "locked: track change stalls"      node harness8.js "$S" lock-stall
 run "locked: track change ok"          node harness8.js "$S" lock-ok
 run "locked: previews ignored"         node harness8.js "$S" lock-quiet
+run "muted autoplay unmuted"           node harness8.js "$S" autoplay-sound
+run "muted autoplay paused by browser"  node harness8.js "$S" autoplay-paused
+run "muted autoplay, auto-unmute off"   node harness8.js "$S" autoplay-off
+run "no autoplay on page load"          node harness8.js "$S" autoplay-stop
 echo "-- feed filter cost (informational):"; (cd "$J" && node perf.js "$S" 2>&1 | tail -3)
 
 if [ "${SKIP_BROWSER:-}" != "1" ]; then

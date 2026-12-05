@@ -75,6 +75,7 @@ with sync_playwright() as p:
     pb = pg.locator('#ytao-pill').bounding_box()
     pg.touchscreen.tap(pb['x']+pb['width']/2, pb['y']+pb['height']/2)
     pg.wait_for_timeout(300)
+    res['diag_closed_after_open'] = pg.evaluate("(() => { const d = document.getElementById('ytao-diag'); return !d || d.hidden; })()")  # the tap's follow-up click must not hit Details
     res['sheet'] = pg.evaluate("""() => { const p = document.getElementById('ytao-panel'); const b = p.getBoundingClientRect();
       const seg = p.querySelector('.ytao-p-seg button').getBoundingClientRect(); const cl = p.querySelector('.ytao-p-close').getBoundingClientRect();
       return { open: !p.hidden, left: Math.round(b.left), right: Math.round(innerWidth - b.right), segH: Math.round(seg.height), closeBtn: Math.round(cl.width)+'x'+Math.round(cl.height) }; }""")

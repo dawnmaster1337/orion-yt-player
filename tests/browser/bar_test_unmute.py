@@ -1,4 +1,4 @@
-"""A tap on our controls bar counts as the first tap for auto-unmute.
+"""A tap on our controls bar counts as the first tap for auto-unmute (muted playback that starts after a tap).
 
 The bar stops its touch events at window capture (so YouTube can't swallow them), which means the
 document-level auto-unmute listener never sees them; the bar must unmute itself.
@@ -51,7 +51,10 @@ with sync_playwright() as p:
           mp.nextVideo = () => { window.__next = (window.__next || 0) + 1; };
           mp.unMute = () => { window.__unMuteApi = (window.__unMuteApi || 0) + 1; }; }""")
         pg.wait_for_timeout(1600)
-        # YouTube auto-started the video muted (Audio mode: an <audio> in the player)
+        # you already tapped the page (e.g. picked this video), so "no autoplay on page load" stays out of it
+        pg.touchscreen.tap(200, 600)
+        pg.wait_for_timeout(200)
+        # YouTube auto-started the video muted (e.g. the next video) (Audio mode: an <audio> in the player)
         pg.evaluate("""() => { const a = document.createElement('audio'); a.className = 'video-stream html5-main-video';
           Object.defineProperty(a, 'currentSrc', { get: () => 'blob:https://m.youtube.com/unmute' });
           window.__t = 61;

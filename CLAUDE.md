@@ -1,6 +1,6 @@
 # CLAUDE.md — ytao-orion
 
-Violentmonkey userscript that turns mobile YouTube into an audio-only, ad-free, Shorts-free, battery-friendly player inside the **Orion browser on iPhone** (WebKit). One file: `src/youtube-audio-only-orion.user.js` (~2,600 lines, v1.7.8).
+Violentmonkey userscript that turns mobile YouTube into an audio-only, ad-free, Shorts-free, battery-friendly player inside the **Orion browser on iPhone** (WebKit). One file: `src/youtube-audio-only-orion.user.js` (~2,600 lines, v1.7.9).
 
 The owner uses it daily on an iPhone 16 Pro / 17 Pro class phone (402×874 pt, @3x, OLED). He's terse, wants evidence rather than guesses, and expects research before claims. He installs builds himself, by opening the `.user.js` in Violentmonkey or importing the zip.
 
@@ -36,7 +36,7 @@ The owner uses it daily on an iPhone 16 Pro / 17 Pro class phone (402×874 pt, @
 ```bash
 cd tests/jsdom && npm ci && cd ../..                  # once
 uv venv .venv && uv pip install --python .venv/bin/python playwright && .venv/bin/python -m playwright install chromium   # once
-PATH="$PWD/.venv/bin:$PATH" scripts/test.sh   # full suite: 25 jsdom harness runs + Playwright checks; must print ALL GREEN
+PATH="$PWD/.venv/bin:$PATH" scripts/test.sh   # full suite: 29 jsdom harness runs + Playwright checks; must print ALL GREEN
 SKIP_BROWSER=1 scripts/test.sh  # jsdom only (seconds)
 scripts/build-zip.sh            # dist/ytao-orion-v<ver>-violentmonkey.zip
 .venv/bin/python tests/live/live_probe.py src/youtube-audio-only-orion.user.js --engine chromium      # REAL m.youtube.com, needs network
@@ -90,7 +90,8 @@ PAGE PAYLOAD  ytaoPayload(w,cfg)   page realm, self-contained
   Always-expanded description      renders description from player response, linkified
   Exact upload dates               DD/MM/YYYY; IntersectionObserver + cached lookups
   Per-video housekeeping           avState/updateAvAttrs -> data-ytao-av/strip/compact; fixPlayerGap (spacer detection)
-  Auto-unmute                      first trusted tap per video
+  Auto-unmute                      no autoplay on open (noAutoplay), unmute muted autoplay before the first tap,
+                                   then first trusted tap per video
   Audio controls bar               (v1.7) own fixed overlay over the compact strip: scrubber, prev/±N s/play/next,
                                    tracklist from description timestamps, diagnostics (evlog, bardbg, barwhy)
   onTick                           1.5 s housekeeping
@@ -144,6 +145,7 @@ Floating button + panel            pill (tap = panel, long-press = Details, drag
   - `oled_test.py`, `bar_test_media_choice.py`, `bar_test_unmute.py`, `hidden_test.py` (locked screen does no DOM work): v1.7.7 regressions.
   - `tests/jsdom/harness7.js`: SponsorBlock on `<audio>`, date field mask, titles never rewritten, no lookups for mixes, unsafe video ids.
   - `tests/jsdom/harness8.js`: the locked-screen timeline in Details (v1.7.8).
+  - `autoplay_test.py` (real Chromium media element), harness8 `autoplay-*`: no autoplay on open, unmute of muted autoplay (v1.7.9).
 - `render*.py`: ad-hoc before/after screenshots. Not part of the suite.
 - **Limits:** the mocks reproduce the DOM and event behaviour, not YouTube's player logic or iOS media policy. Treat a green suite as necessary, not sufficient.
 

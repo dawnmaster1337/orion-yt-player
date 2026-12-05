@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Audio-Only + Background Play (Orion iOS)
 // @namespace    https://github.com/dawnmaster1337/orion-yt-player
-// @version      1.7.8
+// @version      1.7.9
 // @description  Audio-only YouTube for Orion on iPhone/iPad: strips the video stream, background / screen-locked play, lock-screen controls, tap-to-expand control panel (audio/video mode, audio + video quality), ad removal + auto-skip, built-in SponsorBlock, no Shorts anywhere, compact multi-column feeds, always-expanded descriptions, live streams fall back to video.
 // @author       orion-yt-player
 // @match        https://m.youtube.com/*
@@ -73,7 +73,8 @@
     exactDates: true,      // DD/MM/YYYY instead of "4 yr ago" (feeds: one small cached lookup per visible video)
     compactPlayer: true,   // Audio mode: slim thumbnail strip instead of a 16:9 black box (portrait)
     oledBlack: true,       // pure black instead of dark grey when YouTube is in dark theme (OLED battery)
-    autoUnmute: true,      // unmute on your first tap when YouTube auto-starts a video muted
+    noAutoplay: true,      // a freshly opened watch page waits for your tap instead of starting by itself (muted on iOS)
+    autoUnmute: true,      // YouTube auto-starts a video muted: unmute at once (or pause so play gives sound), else on your first tap
     audioBar: true,        // Audio mode: our own big seek bar + skip/track buttons on the slim player strip
     skipSecs: 10,          // skip buttons on that bar: 10 | 15 | 30 seconds
     videoCap: 'auto',      // max video quality when Mode is Video: 'auto' | '720' | '480' | '360' (saves data)
@@ -1314,22 +1315,74 @@
     d.addEventListener('yt-navigate-finish', () => w.setTimeout(safeGap, 500), true);
 
     // ---------------- Auto-unmute (YouTube starts some videos muted without a tap) ----------------
-    let unmutedFor = '';
+    let unmutedFor = '', sawTap = false;
     function unmuteOnce() { // call only inside a trusted gesture
+      sawTap = true;
       if (!cfg.autoUnmute || w.location.pathname !== '/watch') return;
       const v = getVideo();
       const vid = currentVid();
-      if (!v || !v.muted || unmutedFor === vid || inAd || root.getAttribute('data-ytao-sbmute') === '1') return;
+      if (!v || unmutedFor === vid || inAd || root.getAttribute('data-ytao-sbmute') === '1') return;
+      if (!v.muted) { if (!v.paused) unmutedFor = vid; return; } // playing with sound: a later mute you choose sticks
       unmutedFor = vid; // once per video, so muting it yourself afterwards sticks
       const p = getPlayer();
       try { if (p && typeof p.unMute === 'function') p.unMute(); } catch (err) { }
       try { v.muted = false; } catch (err) { }
       log('auto-unmuted on first tap');
     }
+    // A fresh page load may only autoplay muted (iOS wants a tap for sound). Until your first tap, unmute as soon as
+    // it starts: the browser either keeps playing with sound (element already allowed) or pauses it (WebKit:
+    // un-muted without a gesture -> playback pauses), so the first tap on play starts with sound. After a tap the
+    // first-tap path above takes over (and a mute you chose is never undone). Once per video.
+    let autoTriedFor = '', stopFor = '', stops = 0;
+    function unmuteAutoplay(e) {
+      const v = e.target;
+      if (!v || v !== getVideo() || w.location.pathname !== '/watch') return;
+      if (v.closest && v.closest('ytm-thumbnail-cover, .video-preview-shim')) return;
+      const vid = currentVid();
+      if (!vid) return;
+      // No autoplay on page load: until your first tap, a watch page that starts by itself is paused (nothing plays
+      // or downloads until you press play; your tap gives sound). Videos you pick later, and the next track, play.
+      if (cfg.noAutoplay && !sawTap) {
+        if (stopFor !== vid) { stopFor = vid; stops = 0; }
+        if (stops++ < 3) { // YouTube may retry; don't fight it forever
+          markIntent(1000); // let the pause through the background guard (page opened in the background)
+          const p = getPlayer();
+          try { if (p && typeof p.pauseVideo === 'function') p.pauseVideo(); else v.pause(); } catch (err) { }
+          setAttr('autoplay', vid + ' stopped (no autoplay): tap play');
+          log('autoplay on page load stopped');
+          return;
+        }
+      }
+      if (!cfg.autoUnmute || autoTriedFor === vid) return;
+      autoTriedFor = vid;
+      if (!v.muted) { setAttr('autounmute', vid + ' started with sound'); return; }
+      if (sawTap || unmutedFor === vid || inAd || root.getAttribute('data-ytao-sbmute') === '1') {
+        setAttr('autounmute', vid + ' started muted' + (sawTap ? ' after a tap: left as is (first tap unmutes)' : ''));
+        return;
+      }
+      const p = getPlayer();
+      try { if (p && typeof p.unMute === 'function') p.unMute(); } catch (err) { }
+      try { v.muted = false; } catch (err) { }
+      w.setTimeout(() => {
+        const r = v.muted ? 'still muted: tap to unmute' : v.paused ? 'paused by the browser: tap play for sound' : 'playing with sound';
+        if (r === 'playing with sound') unmutedFor = vid; // muting it yourself afterwards sticks
+        setAttr('autounmute', vid + ' started muted, ' + r);
+        if (ld.lockedAt) ldLog('muted autoplay -> ' + r);
+        log('muted autoplay -> ' + r);
+      }, 600);
+    }
     if (cfg.autoUnmute) {
       const tryUnmute = (e) => { if (e.isTrusted) unmuteOnce(); };
       d.addEventListener('touchend', tryUnmute, true);
       d.addEventListener('click', tryUnmute, true);
+    }
+    if (cfg.autoUnmute || cfg.noAutoplay) {
+      if (!cfg.autoUnmute) {
+        const tapped = (e) => { if (e.isTrusted) sawTap = true; };
+        d.addEventListener('touchend', tapped, true);
+        d.addEventListener('click', tapped, true);
+      }
+      d.addEventListener('playing', unmuteAutoplay, true);
     }
 
     // ---------------- Audio controls bar ----------------
@@ -1785,7 +1838,7 @@
     noShorts: !!settings.noShorts, declutter: !!settings.declutter, expandDesc: !!settings.expandDesc,
     videoCap: ['720', '480', '360'].indexOf(String(settings.videoCap)) !== -1 ? +settings.videoCap : 0,
     hideMembers: !!settings.hideMembers, exactDates: !!settings.exactDates,
-    compactPlayer: !!settings.compactPlayer, autoUnmute: !!settings.autoUnmute,
+    compactPlayer: !!settings.compactPlayer, autoUnmute: !!settings.autoUnmute, noAutoplay: !!settings.noAutoplay,
     audioBar: !!settings.audioBar,
   };
   root.setAttribute('data-ytao-skip', String([10, 15, 30].indexOf(+settings.skipSecs) !== -1 ? +settings.skipSecs : 10));
@@ -2150,6 +2203,8 @@
       'Video stubbed:    ' + (attr('strip') === '1' ? 'YES' : 'no') + ' | stubs: ' + (attr('fake') || 0) + ' | discarded: ' + (attr('dropped') || 0) + ' MB',
       'Strict flags:     ' + (attr('strict') === '1' ? 'applied' : 'not applied') + ' | 144p clamp hits: ' + (attr('clamp') || 0),
       'Background guard: ' + onoff(settings.bgPlay) + ' | pauses blocked: ' + (attr('blocked') || 0) + ' | auto-resumes: ' + (attr('resumes') || 0),
+      'Autoplay on open: ' + (settings.noAutoplay ? 'off' : 'on') + (attr('autoplay') ? ' | ' + attr('autoplay') : ''),
+      'Auto-unmute:      ' + onoff(settings.autoUnmute) + (attr('autounmute') ? ' | last muted autoplay: ' + attr('autounmute') : ''),
       'Anti auto-pause:  ' + onoff(settings.noAutoPause) + ' | lock screen: ' + (settings.lockButtons === 'seek' ? '±10 s' : 'next/prev'),
       'Controls bar:     ' + (settings.audioBar ? (attr('barwhy') || '?') + ' | ' + (attr('bardbg') || 'no taps yet') : 'off'),
       ...(settings.audioBar && attr('evlog') ? ['Video timeline (seconds since page load):', attr('evlog')] : []),
@@ -2464,7 +2519,8 @@
     GM_registerMenuCommand('📅 Exact upload dates (DD/MM/YYYY): ' + st(settings.exactDates), () => toggle('exactDates', true));
     GM_registerMenuCommand('📏 Compact player in Audio mode: ' + st(settings.compactPlayer), () => toggle('compactPlayer', true));
     GM_registerMenuCommand('⚫ OLED black: ' + st(settings.oledBlack), () => toggle('oledBlack', true));
-    GM_registerMenuCommand('🔊 Auto-unmute on first tap: ' + st(settings.autoUnmute), () => toggle('autoUnmute', true));
+    GM_registerMenuCommand('▶️ Autoplay when a page opens: ' + st(!settings.noAutoplay), () => toggle('noAutoplay', true));
+    GM_registerMenuCommand('🔊 Auto-unmute muted autoplay: ' + st(settings.autoUnmute), () => toggle('autoUnmute', true));
     GM_registerMenuCommand('⏯ Audio controls bar: ' + st(settings.audioBar), () => toggle('audioBar', true));
     GM_registerMenuCommand('⏩ Skip buttons: ' + settings.skipSecs + ' s', () => {
       const o = [10, 15, 30]; settings.skipSecs = o[(o.indexOf(+settings.skipSecs) + 1) % o.length]; saveSettings();
@@ -2540,6 +2596,8 @@
       opts: [['off', 'Off'], ['sponsors', 'Sponsors'], ['recommended', 'Most'], ['aggressive', 'All']] },
     { key: 'skipSecs', label: 'Skip buttons', live: true, note: () => (settings.audioBar ? '' : 'bar is off'),
       opts: [[10, '10 s'], [15, '15 s'], [30, '30 s']] },
+    { key: 'noAutoplay', label: 'Autoplay on open',
+      opts: [[true, 'Off'], [false, 'On']] },
     { key: 'lockButtons', label: 'Lock screen',
       opts: [['tracks', '⏮ ⏭ Tracks'], ['seek', '± 10 s']] },
   ];
@@ -2646,6 +2704,7 @@
     }
   }
 
+  const ghost = { until: 0, x: 0, y: 0 };
   function openPanel() {
     panel.hidden = false;
     renderPanel();
@@ -2713,6 +2772,13 @@
       if (dy > 70) closePanel();
     };
     panel.addEventListener('pointerup', swEnd);
+    // The tap that opens the panel is followed by its own click at the same spot, which would hit whatever row now
+    // sits under the pill (e.g. Details). Swallow only that one.
+    panel.addEventListener('click', (e) => {
+      if (e.isTrusted && Date.now() < ghost.until && Math.abs(e.clientX - ghost.x) < 24 && Math.abs(e.clientY - ghost.y) < 24) {
+        ghost.until = 0; e.stopPropagation(); e.preventDefault();
+      }
+    }, true);
     panel.addEventListener('pointercancel', swEnd);
     placePill();
     refreshPill();
@@ -2741,7 +2807,9 @@
       if (!down) return;
       down = false; clearTimeout(lpTimer);
       if (dragging) GM_setValue(POS_KEY, { right: parseFloat(pill.dataset.r), bottom: parseFloat(pill.dataset.b) });
-      else if (!longPressed && e.type === 'pointerup') { if (panel.hidden) openPanel(); else closePanel(); }
+      else if (!longPressed && e.type === 'pointerup') {
+        if (panel.hidden) { Object.assign(ghost, { until: Date.now() + 600, x: e.clientX, y: e.clientY }); openPanel(); } else closePanel();
+      }
       e.preventDefault(); e.stopPropagation();
     };
     pill.addEventListener('pointerup', end);
