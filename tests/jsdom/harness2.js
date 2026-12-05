@@ -29,7 +29,7 @@ const FORMATS = () => ([
   vc.on('warn', (...a) => logs.push('WARN ' + a.join(' ')));
   vc.on('jsdomError', (e) => logs.push('JSDOMERR ' + e.message));
   const dom = new JSDOM('<!doctype html><html><head></head><body><div id="movie_player" class="html5-video-player"><video class="html5-main-video"></video></div><ytd-ad-slot-renderer id="feedad">ad</ytd-ad-slot-renderer></body></html>',
-    { url: 'https://m.youtube.com/watch?v=abc123', runScripts: 'dangerously', virtualConsole: vc });
+    { url: 'https://m.youtube.com/watch?v=abc123', runScripts: 'dangerously', pretendToBeVisual: true /* document.hidden=false like a page in front */, virtualConsole: vc });
   const w = dom.window;
   if (!w.crypto || !w.crypto.subtle) Object.defineProperty(w, 'crypto', { value: nodeCrypto.webcrypto, configurable: true });
   w.TextEncoder = w.TextEncoder || TextEncoder;
@@ -56,7 +56,7 @@ const FORMATS = () => ([
   w.GM_xmlhttpRequest = (o) => {
     xhrCalls.push(o.method + ' ' + o.url);
     setTimeout(() => {
-      if (o.method === 'GET' && o.url.includes('/api/skipSegments/' + sha('abc123').slice(0, 4))) {
+      if (o.method === 'GET' && o.url.includes('/api/skipSegments/' + sha('abc123').slice(0, 5))) {
         o.onload({ status: 200, responseText: JSON.stringify([
           { videoID: 'other1', segments: [{ segment: [1, 50], UUID: 'x', category: 'sponsor', actionType: 'skip' }] },
           { videoID: 'abc123', segments: [
@@ -150,7 +150,7 @@ const FORMATS = () => ([
   const getCall = xhrCalls.find((c) => c.startsWith('GET'));
   if (sbMode === 'off') ok(!getCall, 'SponsorBlock off: no requests');
   else {
-    ok(!!getCall && getCall.includes('/' + sha('abc123').slice(0, 4) + '?') && !getCall.includes('abc123'), 'SB uses hash prefix, video ID not sent');
+    ok(!!getCall && getCall.includes('/' + sha('abc123').slice(0, 5) + '?') && !getCall.includes('abc123'), 'SB uses hash prefix, video ID not sent');
     ok(decodeURIComponent(getCall).includes(sbMode === 'sponsors' ? '["sponsor"]' : '"selfpromo"'), 'SB categories match preset');
     cur = 10; v.muted = false;
     v.dispatchEvent(new w.Event('timeupdate'));

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Audio-Only + Background Play (Orion iOS)
 // @namespace    https://github.com/dawnmaster1337/orion-yt-player
-// @version      1.7.6
+// @version      1.7.8
 // @description  Audio-only YouTube for Orion on iPhone/iPad: strips the video stream, background / screen-locked play, lock-screen controls, tap-to-expand control panel (audio/video mode, audio + video quality), ad removal + auto-skip, built-in SponsorBlock, no Shorts anywhere, compact multi-column feeds, always-expanded descriptions, live streams fall back to video.
 // @author       orion-yt-player
 // @match        https://m.youtube.com/*
@@ -141,14 +141,21 @@
       try {
         const u = new w.URL(w.location.href);
         const parts = u.pathname.split('/');
-        if (parts[1] === 'shorts' || parts[1] === 'live') return parts[2] || '';
-        return u.searchParams.get('v') || '';
+        const id = (parts[1] === 'shorts' || parts[1] === 'live') ? parts[2] || '' : u.searchParams.get('v') || '';
+        return /^[\w-]{1,64}$/.test(id) ? id : ''; // ids go into CSS url() and artwork URLs: word chars only
       } catch (e) { return ''; }
     }
     const getPlayer = () => d.getElementById('movie_player') || d.querySelector('.html5-video-player');
     // With the audio-only device flag, mobile YouTube may play through an <audio> element instead of <video>
-    const getVideo = () => d.querySelector('#movie_player video, video.html5-main-video, #movie_player audio') ||
-      [].find.call(d.querySelectorAll('audio'), (a) => !!(a.currentSrc || a.src)) || d.querySelector('video');
+    // Measured 05/12/2026: in Audio mode YouTube swaps the player's <video> for <audio class="video-stream
+    // html5-main-video"> inside #movie_player. Prefer whichever player element has a source, so an empty
+    // placeholder <video> never wins over the element that is actually playing.
+    const PLAYER_MEDIA = '#movie_player video, #movie_player audio, video.html5-main-video, audio.html5-main-video';
+    const getVideo = () => {
+      let first = null;
+      for (const m of d.querySelectorAll(PLAYER_MEDIA)) { if (m.currentSrc || m.src) return m; if (!first) first = m; }
+      return [].find.call(d.querySelectorAll('audio'), (a) => !!(a.currentSrc || a.src)) || first || d.querySelector('video');
+    };
 
     const BYPASS_KEY = 'ytao-live-bypass';
     function bypassList() {
@@ -359,7 +366,7 @@
     const RE_MEMBERS_SHELF = /"(simpleText|text|content)":"Members[- ]only videos"/;
     const VIDEO_WRAPPERS = { richItemRenderer: 1, videoRenderer: 1, videoWithContextRenderer: 1, compactVideoRenderer: 1, gridVideoRenderer: 1, lockupViewModel: 1, playlistVideoRenderer: 1 };
     const SECTION_WRAPPERS = { richSectionRenderer: 1, gridShelfViewModel: 1, shelfRenderer: 1, horizontalCardListRenderer: 1 };
-    const RE_SHORT_ITEM = /"reelWatchEndpoint"|"url":"\/shorts\//;
+    const RE_SHORT_ITEM = /"reelWatchEndpoint"|"url":"\/shorts\/|"style":"SHORTS"/;
     const RE_SHORT_SECTION = /"reelShelfRenderer"|"shortsLockupViewModel|"reelItemRenderer"|"isShorts":true|"reelWatchEndpoint"/;
     const RE_CLUTTER = /"backstagePostThreadRenderer"|"postRenderer"|"miniGameCardViewModel"|"miniGameCardRenderer"|"FEmini_app_destination"|"(text|simpleText|content)":"(Breaking news|Playables|YouTube Playables|Latest YouTube posts)"/;
     const FEED_KEYS = ['contents', 'onResponseReceivedActions', 'onResponseReceivedCommands', 'onResponseReceivedEndpoints', 'continuationContents', 'pivotBar', 'header'];
@@ -690,11 +697,71 @@
     }
     if (cfg.audioOnly || cfg.videoCap) patchMSE(); // video cap needs the type checker too
 
+    // ---------------- Locked-screen diagnostics ----------------
+    // A timeline of what happens while the phone is locked, for track changes that stall until unlock
+    // (Details → "Locked screen"). Event-driven; the frame counter is one flag check per frame while visible.
+    const ld = { log: [], lockedAt: 0, lastTick: 0, rafHeld: 0, endedAt: 0, verdict: '', title: '' };
+    const hms = (t) => { const x = new w.Date(t), p = (n) => (n < 10 ? '0' : '') + n; return p(x.getHours()) + ':' + p(x.getMinutes()) + ':' + p(x.getSeconds()); };
+    function ldLog(msg) {
+      ld.log.push(hms(now()) + ' ' + msg);
+      if (ld.log.length > 20) ld.log.shift();
+      setAttr('lockdiag', (ld.verdict ? ld.verdict + '\n' : '') + ld.log.join('\n'));
+    }
+    function ldBeat() {
+      const t = now();
+      if (ld.lockedAt && ld.lastTick && t - ld.lastTick > 8000) ldLog('no script timer ran for ' + Math.round((t - ld.lastTick) / 1000) + ' s');
+      ld.lastTick = t;
+      if (!ld.lockedAt) return;
+      let mt = '';
+      try { const md = w.navigator.mediaSession && w.navigator.mediaSession.metadata; mt = (md && md.title) || ''; } catch (e) { }
+      if (mt !== ld.title) { ld.title = mt; ldLog('lock-screen title: ' + (mt.slice(0, 40) || '(none)')); }
+    }
+    function ldVis(h) {
+      if (h) {
+        if (ld.lockedAt) return;
+        ld.lockedAt = ld.lastTick = now(); ld.rafHeld = 0; ld.endedAt = 0;
+        try { const md = w.navigator.mediaSession && w.navigator.mediaSession.metadata; ld.title = (md && md.title) || ''; } catch (e) { ld.title = ''; }
+        ldLog('locked');
+      } else if (ld.lockedAt) {
+        ldBeat();
+        if (ld.endedAt) ld.verdict = 'Last lock: track ended ' + hms(ld.endedAt) + ', next track did NOT start until unlock';
+        ldLog('unlocked after ' + Math.round((now() - ld.lockedAt) / 1000) + ' s' + (ld.rafHeld > 0 ? ' | ' + ld.rafHeld + ' frame jobs were waiting' : ''));
+        ld.lockedAt = 0; ld.endedAt = 0;
+      }
+    }
+    for (const ev of ['ended', 'emptied', 'loadstart', 'loadedmetadata', 'playing', 'pause', 'waiting', 'stalled', 'error']) {
+      d.addEventListener(ev, (e) => {
+        if (!ld.lockedAt) return;
+        const v = e.target;
+        if (!v || v !== getVideo()) return;
+        const t = typeof v.currentTime === 'number' ? v.currentTime.toFixed(1) : '?';
+        if (ev === 'ended') ld.endedAt = now();
+        if (ev === 'playing' && ld.endedAt) {
+          ld.verdict = 'Last lock: next track started while locked, ' + ((now() - ld.endedAt) / 1000).toFixed(1) + ' s after the previous ended';
+          ld.endedAt = 0;
+        }
+        ldLog(ev + ' t=' + t + (ev === 'loadstart' ? ' ' + currentVid() : '') + (ev === 'error' && v.error ? ' code=' + v.error.code : '') + (v.muted ? ' muted' : ''));
+      }, true);
+    }
+    try {
+      const nRaf = w.requestAnimationFrame;
+      if (typeof nRaf === 'function') {
+        w.requestAnimationFrame = function (cb) {
+          if (ld.lockedAt && typeof cb === 'function') {
+            const f = cb; ld.rafHeld++;
+            cb = function (ts) { ld.rafHeld--; return callApply(f, this, [ts]); };
+          }
+          return callApply(nRaf, w, [cb]);
+        };
+      }
+    } catch (e) { }
+
     // ---------------- Background play ----------------
     let intentUntil = 0;
     const markIntent = (ms) => { intentUntil = now() + (ms || 2000); };
-    let realHidden = () => false;
+    let realHidden = () => !!d.hidden; // replaced by the native getter when bgPlay spoofs visibility
 
+    if (!cfg.bgPlay) d.addEventListener('visibilitychange', () => ldVis(realHidden()), true);
     if (cfg.bgPlay) {
       const DP = w.Document.prototype;
       const hidDesc = getDesc(DP, 'hidden');
@@ -715,6 +782,8 @@
         if (h) { if (!state.hiddenSince) state.hiddenSince = now(); }
         else state.hiddenSince = 0;
         setAttr('hidden', h ? '1' : '0');
+        ldVis(h);
+        if (!h) w.setTimeout(() => { try { pumpDates(); onTick(); } catch (err) { } }, 50);
         e.stopImmediatePropagation();
       };
       for (const t of ['visibilitychange', 'webkitvisibilitychange']) {
@@ -753,7 +822,7 @@
       // Auto-resume once if something (WebKit/YouTube) paused it right after backgrounding
       d.addEventListener('pause', (e) => {
         const v = e.target;
-        if (!v || typeof v.play !== 'function' || v.ended) return;
+        if (!v || typeof v.play !== 'function' || v.ended || v !== getVideo()) return;
         if (!realHidden() || now() < intentUntil) return;
         if (state.hiddenSince && now() - state.hiddenSince < 5000) {
           w.setTimeout(() => {
@@ -826,7 +895,7 @@
         let lastPos = 0;
         d.addEventListener('timeupdate', (e) => {
           const v = e.target;
-          if (!v || now() - lastPos < 1000) return;
+          if (!v || now() - lastPos < 1000 || v !== getVideo()) return;
           lastPos = now();
           try {
             if (isFinite(v.duration) && v.duration > 0 && ms.setPositionState) {
@@ -834,8 +903,8 @@
             }
           } catch (err) { }
         }, true);
-        d.addEventListener('play', () => { try { ms.playbackState = 'playing'; } catch (e) { } }, true);
-        d.addEventListener('pause', () => { try { ms.playbackState = 'paused'; } catch (e) { } }, true);
+        d.addEventListener('play', (e) => { if (e.target !== getVideo()) return; try { ms.playbackState = 'playing'; } catch (err) { } }, true);
+        d.addEventListener('pause', (e) => { if (e.target !== getVideo()) return; try { ms.playbackState = 'paused'; } catch (err) { } }, true);
       }
     }
 
@@ -854,7 +923,6 @@
           title, artist: author, album: 'YouTube',
           artwork: [
             { src: 'https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg', sizes: '480x360', type: 'image/jpeg' },
-            { src: 'https://i.ytimg.com/vi/' + vid + '/maxresdefault.jpg', sizes: '1280x720', type: 'image/jpeg' },
           ],
         });
       } catch (e) { }
@@ -999,6 +1067,7 @@
       }
       const existing = d.getElementById('ytao-desc');
       if (existing && existing.isConnected && existing.getAttribute('data-vid') === vid) return;
+      if (existing && existing.getAttribute('data-vid') !== vid) existing.remove(); // old video's text must not linger (its timestamps would seek this one)
       const pr = playerResponse();
       const det = pr && pr.videoDetails;
       if (!det || det.videoId !== vid) return;
@@ -1059,19 +1128,25 @@
       } catch (e) { }
     }
     // replace the relative-time text inside an element's text nodes
+    const TITLE_SEL = 'h1, h2, h3, h4, [role="heading"], .media-item-headline, .slim-video-information-title';
     function swapRelative(rootEl, dateText) {
       if (!rootEl || !dateText) return false;
       const tw = d.createTreeWalker(rootEl, 4 /* SHOW_TEXT */);
       let n;
       while ((n = tw.nextNode())) {
         const v = n.nodeValue;
-        if (v && v.indexOf('ago') !== -1 && REL_RE.test(v)) { n.nodeValue = v.replace(REL_RE, dateText); return true; }
+        if (v && v.indexOf('ago') !== -1 && REL_RE.test(v)) {
+          const hd = n.parentElement && n.parentElement.closest(TITLE_SEL);
+          if (hd && rootEl.contains(hd)) continue; // a title like "I quit 3 months ago" is not a date
+          n.nodeValue = v.replace(REL_RE, dateText); return true; }
       }
       return false;
     }
     function cardVid(card) {
       const a = card.querySelector('a[href*="watch?v="]');
-      const m = a && /[?&]v=([\w-]{11})/.exec(a.getAttribute('href') || '');
+      const href = (a && a.getAttribute('href')) || '';
+      if (/[?&]list=/.test(href)) return ''; // playlist / mix card: its link names the first video, not the card's date
+      const m = /[?&]v=([\w-]{11})/.exec(href);
       return m ? m[1] : '';
     }
     function cfgGet(k) {
@@ -1087,7 +1162,9 @@
         const ctx = cfgGet('INNERTUBE_CONTEXT') || { client: { clientName: 'MWEB', clientVersion: cfgGet('INNERTUBE_CLIENT_VERSION') || '2.20260101.00.00' } };
         nativeFetch('/youtubei/v1/player?prettyPrint=false' + (key ? '&key=' + encodeURIComponent(key) : ''), {
           method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-Youtube-Client-Name': String(cfgGet('INNERTUBE_CONTEXT_CLIENT_NAME') || 2), 'X-Youtube-Client-Version': String(cfgGet('INNERTUBE_CLIENT_VERSION') || '') },
+          // Field mask: the server returns only the dates (~130 bytes instead of the whole player response,
+          // measured 05/12/2026). Without it the same parse below still works on the full response.
+          headers: { 'Content-Type': 'application/json', 'X-Goog-FieldMask': 'microformat.playerMicroformatRenderer(publishDate,uploadDate,liveBroadcastDetails)', 'X-Youtube-Client-Name': String(cfgGet('INNERTUBE_CONTEXT_CLIENT_NAME') || 2), 'X-Youtube-Client-Version': String(cfgGet('INNERTUBE_CLIENT_VERSION') || '') },
           body: JSON.stringify({ context: ctx, videoId: vid, contentCheckOk: true, racyCheckOk: true }),
         })
           .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
@@ -1101,7 +1178,7 @@
               applyCardDates();
             }
           })
-          .catch((e) => { if (e === 429 || e === 403) { datePausedUntil = now() + 120000; log('date lookups paused (HTTP ' + e + ')'); } })
+          .catch((e) => { if (e === 429 || e === 403) { datePausedUntil = now() + 120000; w.setTimeout(pumpDates, 120500); log('date lookups paused (HTTP ' + e + ')'); } })
           .then(() => { dateActive--; datePending.delete(vid); w.setTimeout(pumpDates, 200); });
       }
     }
@@ -1116,6 +1193,8 @@
         if (!card.isConnected) { visibleCards.delete(card); continue; }
         const vid = cardVid(card);
         if (!vid) continue;
+        const txt = card.textContent || '';
+        if (txt.indexOf('ago') === -1 || !REL_RE.test(txt)) continue; // no relative date on this card (or already swapped)
         if (dateCache[vid]) swapRelative(card, fmtDate(dateCache[vid]));
         else wantDate(vid);
       }
@@ -1144,7 +1223,7 @@
       const mf = pr.microformat && pr.microformat.playerMicroformatRenderer;
       const iso = mf && (mf.publishDate || mf.uploadDate);
       if (!iso) return;
-      dateCache[vid] = iso.slice(0, 10); dateDirty = true;
+      if (dateCache[vid] !== iso.slice(0, 10)) { dateCache[vid] = iso.slice(0, 10); dateDirty = true; } // not every tick
       for (const box of d.querySelectorAll('ytm-slim-video-information-renderer, ytm-slim-video-metadata-section-renderer, ytd-watch-metadata #info-container, ytd-watch-metadata #info')) {
         swapRelative(box, fmtDate(iso));
       }
@@ -1190,7 +1269,8 @@
     // Find what reserves it (an element as tall as the full player, or a matching padding-top) and shrink that.
     let gapFixed = '', pulledEl = null;
     function fixPlayerGap() {
-      const compact = root.getAttribute('data-ytao-compact') === '1';
+      // the compact CSS applies in portrait only: in landscape undo everything
+      const compact = root.getAttribute('data-ytao-compact') === '1' && (!w.matchMedia || w.matchMedia('(orientation: portrait)').matches);
       const pc = d.getElementById('player-container-id') || d.querySelector('.player-container');
       const info = d.querySelector('ytm-slim-video-information-renderer, ytm-slim-video-metadata-section-renderer, ytm-slim-video-action-bar-renderer');
       if (!compact) {
@@ -1205,6 +1285,7 @@
       if (gap < 24) return;                                   // nothing to close
       const key = currentVid() + ':' + Math.round(pcRect.width);
       if (gapFixed === key) return;                           // one attempt per video/width: never oscillate
+      if (pulledEl) { pulledEl.style.removeProperty('margin-top'); pulledEl = null; return; } // layout changed: undo, re-measure next tick
       gapFixed = key;
       const reserved = gap + pcRect.height;                   // height the spacer is still reserving
       for (let el = info; el && el !== d.body && el !== root; el = el.parentElement) {
@@ -1234,18 +1315,19 @@
 
     // ---------------- Auto-unmute (YouTube starts some videos muted without a tap) ----------------
     let unmutedFor = '';
+    function unmuteOnce() { // call only inside a trusted gesture
+      if (!cfg.autoUnmute || w.location.pathname !== '/watch') return;
+      const v = getVideo();
+      const vid = currentVid();
+      if (!v || !v.muted || unmutedFor === vid || inAd || root.getAttribute('data-ytao-sbmute') === '1') return;
+      unmutedFor = vid; // once per video, so muting it yourself afterwards sticks
+      const p = getPlayer();
+      try { if (p && typeof p.unMute === 'function') p.unMute(); } catch (err) { }
+      try { v.muted = false; } catch (err) { }
+      log('auto-unmuted on first tap');
+    }
     if (cfg.autoUnmute) {
-      const tryUnmute = (e) => {
-        if (!e.isTrusted || w.location.pathname !== '/watch') return;
-        const v = getVideo();
-        const vid = currentVid();
-        if (!v || !v.muted || unmutedFor === vid || inAd || root.getAttribute('data-ytao-sbmute') === '1') return;
-        unmutedFor = vid; // once per video, so muting it yourself afterwards sticks
-        const p = getPlayer();
-        try { if (p && typeof p.unMute === 'function') p.unMute(); } catch (err) { }
-        try { v.muted = false; } catch (err) { }
-        log('auto-unmuted on first tap');
-      };
+      const tryUnmute = (e) => { if (e.isTrusted) unmuteOnce(); };
       d.addEventListener('touchend', tryUnmute, true);
       d.addEventListener('click', tryUnmute, true);
     }
@@ -1318,7 +1400,12 @@
         return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0');
       };
       const skipSecs = () => { const n = +root.getAttribute('data-ytao-skip'); return n > 0 ? n : 10; };
-      const nowT = () => { const v = getVideo(); return v ? v.currentTime || 0 : 0; };
+      // the player's content time first, matching durT() and player.seekTo() (the element's own clock can
+      // include server-stitched ads); the element is the fallback
+      const nowT = () => {
+        try { const p = getPlayer(); const x = p && typeof p.getCurrentTime === 'function' ? p.getCurrentTime() : NaN; if (x >= 0 && isFinite(x)) return x; } catch (e) { }
+        const v = getVideo(); return v ? v.currentTime || 0 : 0;
+      };
       const durT = () => {
         try { const p = getPlayer(); const x = p && p.getDuration && p.getDuration(); if (x > 0 && isFinite(x)) return x; } catch (e) { }
         const v = getVideo(); return v && isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
@@ -1448,7 +1535,7 @@
         for (const k in ACTIONS) if (btn.classList.contains(k)) return [k, ACTIONS[k]];
         return null;
       };
-      const run = (pair) => { logEv('tap ' + pair[0].slice(7)); bdbg.taps++; bdbg.last = pair[0].slice(7); try { pair[1](); } catch (err) { bdbg.last += ' failed'; log('bar action failed', err); } dbg(); };
+      const run = (pair) => { logEv('tap ' + pair[0].slice(7)); bdbg.taps++; bdbg.last = pair[0].slice(7); try { unmuteOnce(); } catch (err) { } try { pair[1](); } catch (err) { bdbg.last += ' failed'; log('bar action failed', err); } dbg(); };
 
       // scrubbing
       let dragT = null;
@@ -1601,7 +1688,7 @@
         loadChapters(vid);
         if (bar.hidden) { bar.hidden = false; posKey = ''; logEv('bar shown'); }
         place();
-        paint(true);
+        paint(false);
       };
       if (portrait && portrait.addEventListener) portrait.addEventListener('change', () => { try { syncBar(); } catch (e) { } });
     }
@@ -1610,11 +1697,27 @@
     }
     function onTick() {
       tickN++;
+      ldBeat();
       const vid = currentVid();
       if (vid !== state.lastVid) {
+        if (ld.lockedAt) ldLog('page now on ' + vid);
         state.lastVid = vid;
         tinyFor = '';
         setAttr('bypass', isBypassed(vid) ? '1' : '0');
+      }
+      if (realHidden()) {
+        // Locked screen / background (perf budget): no layout reads, no DOM writes. Keep lock-screen metadata,
+        // the quality floor and the "Continue watching?" sweep; a live-stream reload waits until visible
+        // (a reloaded page can't start without a tap).
+        if (!vid) return;
+        hookYouThere(playerResponse());
+        if (cfg.bgPlay) updateMetadata(vid);
+        const hp = getPlayer();
+        if (cfg.audioOnly && tinyFor !== vid && hp && typeof hp.setPlaybackQualityRange === 'function' && shouldStrip()) {
+          try { hp.setPlaybackQualityRange('tiny', 'tiny'); tinyFor = vid; } catch (e) { }
+        }
+        if (tickN % 3 === 1) dismissStillWatching();
+        return;
       }
       try { updateAvAttrs(vid); } catch (e) { log('av update failed', e); }
       try { fixPlayerGap(); } catch (e) { }
@@ -1901,6 +2004,7 @@
       ytm-video-with-context-renderer:has(ytm-thumbnail-overlay-time-status-renderer[data-style="SHORTS"]),
       ytm-video-with-context-renderer:has(a[href^="/shorts/"]),
       ytm-compact-video-renderer:has(a[href^="/shorts/"]),
+      ytm-compact-video-renderer:has(ytm-thumbnail-overlay-time-status-renderer[data-style="SHORTS"]),
       ytm-pivot-bar-item-renderer:has(.pivot-shorts), ytm-pivot-bar-item-renderer:has(a[href="/shorts"]),
       yt-tab-shape[tab-title="Shorts"],
       ytm-chip-cloud-chip-renderer:has([aria-label="Shorts"]),
@@ -2008,9 +2112,12 @@
   const attr = (k) => root.getAttribute('data-ytao-' + k);
   function reloadKeepTime() {
     try {
-      const v = document.querySelector('#movie_player video, video, audio');
+      // same choice as the payload's getVideo(): the player element that has a source (may be <audio>)
+      const all = [...document.querySelectorAll('#movie_player video, #movie_player audio, video, audio')];
+      const v = all.find((m) => m.currentSrc || m.src) || all[0];
       const u = new URL(location.href);
       if (v && v.currentTime > 5 && u.searchParams.get('v')) u.searchParams.set('t', Math.floor(v.currentTime) + 's');
+      else u.searchParams.delete('t');
       const next = u.toString();
       if (next === location.href) location.reload(); else location.replace(next);
     } catch (e) { location.reload(); }
@@ -2046,6 +2153,7 @@
       'Anti auto-pause:  ' + onoff(settings.noAutoPause) + ' | lock screen: ' + (settings.lockButtons === 'seek' ? '±10 s' : 'next/prev'),
       'Controls bar:     ' + (settings.audioBar ? (attr('barwhy') || '?') + ' | ' + (attr('bardbg') || 'no taps yet') : 'off'),
       ...(settings.audioBar && attr('evlog') ? ['Video timeline (seconds since page load):', attr('evlog')] : []),
+      ...(attr('lockdiag') ? ['Locked screen (clock time):', attr('lockdiag')] : []),
       'Audio quality:    ' + AQ_LABEL[settings.audioQuality] + ' | playing: ' + (attr('afmt') || 'unknown') + ' | responses tuned: ' + (attr('tuned') || 0),
       'Ads:              removal ' + onoff(settings.adPrune) + ' (' + (attr('pruned') || 0) + ' stripped) | auto-skip ' + onoff(settings.adSkip) + ' (' + (attr('skipped') || 0) + ' skipped) | feed ' + onoff(settings.feedClean),
       'SponsorBlock:     ' + SB_LABEL[settings.sponsorBlock] + ' | segments: ' + sb.count + ' | skipped: ' + sb.skipped + (sb.err ? ' | error: ' + sb.err : ''),
@@ -2087,7 +2195,7 @@
   function sweepShorts() {
     for (const a of document.querySelectorAll('a[href^="/shorts/"]:not([data-ytao-sx]), a[href*="youtube.com/shorts/"]:not([data-ytao-sx])')) {
       a.setAttribute('data-ytao-sx', '');
-      const box = a.closest(SHORTS_BOX) || a;
+      const box = a.closest(SHORTS_BOX) || a; // a stray link in text is hidden too: no Shorts anywhere (owner's rule)
       if (!box.hasAttribute('data-ytao-noshort')) { box.setAttribute('data-ytao-noshort', ''); layout.shortsHidden++; }
     }
     for (const el of document.querySelectorAll(SHORTS_LABELLED)) {
@@ -2176,11 +2284,12 @@
   function applyOled() {
     let dark = false;
     if (settings.oledBlack && document.body) {
-      if (root.hasAttribute('dark') || root.hasAttribute('darker-dark-theme')) dark = true;
-      else {
-        const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(document.body).color || '');
-        if (m) dark = (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255 > 0.6;
-      }
+      // Text colour decides, not attributes: mobile YouTube now sets darker-dark-theme on <html> in BOTH themes
+      // (measured 05/12/2026; the theme itself follows the system via CSS), so the attribute alone turned
+      // light-theme pages black with black text.
+      const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(document.body).color || '');
+      if (m) dark = (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255 > 0.6;
+      else dark = root.hasAttribute('dark'); // desktop fallback
     }
     if (dark !== root.hasAttribute('data-ytao-oled')) { if (dark) root.setAttribute('data-ytao-oled', ''); else root.removeAttribute('data-ytao-oled'); }
   }
@@ -2200,7 +2309,8 @@
   }
   function startLayout() {
     layoutPass();
-    try { new MutationObserver(queueLayout).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) { }
+    // body only: our pill/bar/panel sit on <html> and change every second, which must not re-run this pass
+    try { new MutationObserver(queueLayout).observe(document.body || document.documentElement, { childList: true, subtree: true }); } catch (e) { }
     document.addEventListener('yt-navigate-finish', queueLayout, true);
     addEventListener('popstate', queueLayout);
     setInterval(() => { if (attr('hidden') !== '1') layoutPass(); }, 6000);
@@ -2254,15 +2364,15 @@
   }
   async function sha256Prefix(s) {
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
-    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 4);
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 5); // SponsorBlock API docs (29/11/2026): 5 recommended
   }
   function currentVidUS() {
     try {
       const u = new URL(location.href);
       const parts = u.pathname.split('/');
       if (parts[1] === 'shorts') return '';
-      if (parts[1] === 'live') return parts[2] || '';
-      return u.searchParams.get('v') || '';
+      const id = parts[1] === 'live' ? parts[2] || '' : u.searchParams.get('v') || '';
+      return /^[\w-]{1,64}$/.test(id) ? id : '';
     } catch (e) { return ''; }
   }
   function sbUnmute() {
@@ -2315,7 +2425,14 @@
   }
   if (settings.sponsorBlock !== 'off') {
     const sbSync = () => { const vid = currentVidUS(); if (vid !== sb.vid) sbLoad(vid); };
-    document.addEventListener('timeupdate', (e) => { const el = e.target; if (el && el.tagName === 'VIDEO') sbCheck(el); }, true);
+    // Audio mode plays through an <audio> element (golden rule 4): accept both, but only the player's own
+    // element (inline feed previews also fire timeupdate)
+    document.addEventListener('timeupdate', (e) => {
+      const el = e.target;
+      if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
+      if (el.closest && el.closest('ytm-thumbnail-cover, .video-preview-shim, ytm-inline-playback-renderer')) return;
+      sbCheck(el);
+    }, true);
     document.addEventListener('yt-navigate-finish', () => setTimeout(sbSync, 200), true);
     setInterval(sbSync, 3000);
     sbSync();
@@ -2457,7 +2574,7 @@
     close.addEventListener('click', (e) => { e.stopPropagation(); closePanel(); });
     head.appendChild(close);
     panel.appendChild(head);
-    if (pendingReload) panel.appendChild(el('div', 'ytao-p-hint', 'Apply reloads and keeps your place. Otherwise it applies on the next video.'));
+    if (pendingReload) panel.appendChild(el('div', 'ytao-p-hint', 'Apply reloads and keeps your place. Otherwise it takes effect the next time the page loads.'));
 
     for (const row of ROWS) {
       const r = el('div', 'ytao-p-row');
@@ -2641,7 +2758,8 @@
 
     setInterval(refreshPill, 2000);
     document.addEventListener('loadedmetadata', () => setTimeout(refreshPill, 50), true);
-    addEventListener('resize', placePill);
+    let pillQ = false;
+    addEventListener('resize', () => { if (pillQ) return; pillQ = true; requestAnimationFrame(() => { pillQ = false; placePill(); }); });
     if (window.visualViewport) {
       // the browser toolbar sliding in/out changes the visible area without a window resize
       let vvq = false;

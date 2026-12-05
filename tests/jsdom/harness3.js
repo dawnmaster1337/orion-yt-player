@@ -57,7 +57,7 @@ const CHANNEL = () => ({ contents: { tabs: [
       <ytd-rich-grid-row id="row2"><div id="contents" class="inner"><ytd-rich-item-renderer id="d3"></ytd-rich-item-renderer></div></ytd-rich-grid-row>
     </div></ytd-rich-grid-renderer>`;
   const dom = new JSDOM(`<!doctype html><html><head></head><body>${BODY === 'desktop' ? desktopBody : mobileBody}</body></html>`,
-    { url: URL0, runScripts: 'dangerously', virtualConsole: vc });
+    { url: URL0, runScripts: 'dangerously', pretendToBeVisual: true /* document.hidden=false like a page in front */, virtualConsole: vc });
   const w = dom.window;
   w.eval(`window.ManagedMediaSource = class extends EventTarget { addSourceBuffer(){ return new EventTarget(); } static isTypeSupported(){ return true; } };
     HTMLMediaElement.prototype.pause = function(){}; HTMLMediaElement.prototype.play = function(){ return Promise.resolve(); };

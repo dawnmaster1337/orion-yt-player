@@ -1,6 +1,6 @@
 # CLAUDE.md — ytao-orion
 
-Violentmonkey userscript that turns mobile YouTube into an audio-only, ad-free, Shorts-free, battery-friendly player inside the **Orion browser on iPhone** (WebKit). One file: `src/youtube-audio-only-orion.user.js` (~2,500 lines, v1.7.6).
+Violentmonkey userscript that turns mobile YouTube into an audio-only, ad-free, Shorts-free, battery-friendly player inside the **Orion browser on iPhone** (WebKit). One file: `src/youtube-audio-only-orion.user.js` (~2,600 lines, v1.7.8).
 
 The owner uses it daily on an iPhone 16 Pro / 17 Pro class phone (402×874 pt, @3x, OLED). He's terse, wants evidence rather than guesses, and expects research before claims. He installs builds himself, by opening the `.user.js` in Violentmonkey or importing the zip.
 
@@ -35,14 +35,19 @@ The owner uses it daily on an iPhone 16 Pro / 17 Pro class phone (402×874 pt, @
 
 ```bash
 cd tests/jsdom && npm ci && cd ../..                  # once
-pip install playwright && python3 -m playwright install chromium   # once (or PW_CHANNEL=chrome to use Google Chrome)
-scripts/test.sh                 # full suite: 17 jsdom harness runs + Playwright checks; must print ALL GREEN
+uv venv .venv && uv pip install --python .venv/bin/python playwright && .venv/bin/python -m playwright install chromium   # once
+PATH="$PWD/.venv/bin:$PATH" scripts/test.sh   # full suite: 25 jsdom harness runs + Playwright checks; must print ALL GREEN
 SKIP_BROWSER=1 scripts/test.sh  # jsdom only (seconds)
 scripts/build-zip.sh            # dist/ytao-orion-v<ver>-violentmonkey.zip
+.venv/bin/python tests/live/live_probe.py src/youtube-audio-only-orion.user.js --engine chromium      # REAL m.youtube.com, needs network
+.venv/bin/python tests/live/live_scenarios.py src/youtube-audio-only-orion.user.js --engine chromium  # theme, ads, Shorts, DJ set, SPA, dates (~6 min)
+.venv/bin/python tests/live/live_locked_playlist.py src/youtube-audio-only-orion.user.js  # playlist track change under an emulated phone lock (~1 min)
 ```
 
+The live scripts load today's YouTube with an iPhone user agent (Chromium; Playwright's WebKit lacks system libraries on this host). They answer "does the DOM/data still match?", not iOS media behaviour. Run them before a release and whenever the owner reports a layout break.
+
 **Release checklist:**
-1. Bump `@version`. Use a patch bump for fixes and a minor bump for features. Keep `@name` and `@namespace` unchanged: Violentmonkey matches on those to *replace* the installed script instead of adding a duplicate.
+1. Bump `@version`: a patch bump for fixes, a minor bump for features. Keep `@name` and `@namespace` unchanged: Violentmonkey matches on those to *replace* the installed script instead of adding a duplicate.
 2. Add a `CHANGELOG.md` entry.
 3. Run `scripts/test.sh` until it prints ALL GREEN. When behaviour changes on purpose, update the expectations in `tests/jsdom/harness*.js` and `tests/browser/check.py`.
 4. Run `scripts/build-zip.sh`.
@@ -89,7 +94,7 @@ Floating button + panel            pill (tap = panel, long-press = Details, drag
 ```
 
 **Cross-realm attributes on `<html>`:**
-- Payload → userscript: `data-ytao-{realm, av, strip, compact, ad, afmt, pruned, skipped, tuned, clamp, fake, src, mse, hidden, blocked, resumes, members, shortsdata, clutter, datesfetched, bypass, evlog, bardbg, barwhy, …}`.
+- Payload → userscript: `data-ytao-{realm, av, strip, compact, ad, afmt, pruned, skipped, tuned, clamp, fake, src, mse, hidden, blocked, resumes, members, shortsdata, clutter, datesfetched, bypass, evlog, bardbg, barwhy, lockdiag, …}`.
 - Userscript → payload: `data-ytao-skip`, `data-ytao-sbmute`.
 - Layout tags: `data-ytao-card/hide/grid/oled/spacer/spacerpad/bar`.
 
@@ -97,7 +102,17 @@ Floating button + panel            pill (tap = panel, long-press = Details, drag
 - player: `#player-container-id` / `.player-container`, which becomes `.sticky-player` (fixed at top 48);
 - `#movie_player`;
 - cards: `ytm-media-item`;
-- watch page: `ytm-slim-video-information-renderer`, `ytm-slim-video-action-bar-renderer`.
+- watch page: `ytm-slim-video-metadata-section-renderer` (live 05/12/2026), `ytm-slim-video-action-bar-renderer`; the older `ytm-slim-video-information-renderer` is gone but kept as a fallback.
+
+**Measured on live m.youtube.com, 05/12/2026** (`tests/live/`, Chromium + iPhone UA, logged out):
+- Audio mode works through L1: YouTube swaps the player's `<video>` for `<audio class="video-stream html5-main-video">` *inside* `#movie_player` (afmt 251 Opus).
+- Streaming is SABR (`serverAbrStreamingUrl`, adaptiveFormats without URLs); the format pruning still plays.
+- `<html>` carries `darker-dark-theme` in light AND dark theme: decide theme from body text colour only.
+- The mweb player has no `getStatsForNerds` (SSAP ad detection via it is dead on mweb); `getVideoStats().afmt` works.
+- Inline search previews play through the same `#movie_player`, moved under `ytm-thumbnail-cover .video-preview-shim`.
+- Innertube honours `X-Goog-FieldMask` (date lookups: 8 KB -> 130 bytes).
+- YouTube's `scheduler.js` picks `requestAnimationFrame` when `document.hidden` is false and `setTimeout` when hidden; with our visibility spoof its jobs wait for a frame, and a locked iPhone gives none (06/12/2026).
+- Headless Chromium: SABR stalls after ~60 s or on a far seek (with or without the script); muted autoplay is a preview that never advances a playlist. Use short tracks and a real tap (`live_locked_playlist.py`).
 
 ## Tests
 
@@ -114,6 +129,9 @@ Floating button + panel            pill (tap = panel, long-press = Details, drag
   - `iphone_test_ovf.py`: horizontal overflow.
   - `bar_test.py`: every control, plus a page that swallows taps.
   - `bar_test_novideo.py` and `bar_test_audio.py`: the two real-device failure modes above.
+  - `oled_test.py`, `bar_test_media_choice.py`, `bar_test_unmute.py`, `hidden_test.py` (locked screen does no DOM work): v1.7.7 regressions.
+  - `tests/jsdom/harness7.js`: SponsorBlock on `<audio>`, date field mask, titles never rewritten, no lookups for mixes, unsafe video ids.
+  - `tests/jsdom/harness8.js`: the locked-screen timeline in Details (v1.7.8).
 - `render*.py`: ad-hoc before/after screenshots. Not part of the suite.
 - **Limits:** the mocks reproduce the DOM and event behaviour, not YouTube's player logic or iOS media policy. Treat a green suite as necessary, not sufficient.
 

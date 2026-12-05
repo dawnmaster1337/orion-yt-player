@@ -81,5 +81,46 @@ if r:
     expect('time label', r['bar_time'], '1:01 / 3:00:04')
     expect('page errors', r['errors'], [])
 
+print('== oled_test.py (darker-dark-theme on <html> in BOTH themes: CSS decides OLED black)')
+r = run('oled_test.py')
+if r:
+    expect('light theme: no OLED black', r['light']['oled'], False)
+    expect('light theme: page background untouched', r['light']['bodyBg'], 'rgb(255, 255, 255)')
+    expect('dark theme: OLED black', r['dark']['oled'], True)
+    expect('dark theme: page background black', r['dark']['bodyBg'], 'rgb(0, 0, 0)')
+    expect('page errors', r['errors'], [])
+
+print('== bar_test_media_choice.py (empty placeholder <video> + playing <audio> with a source)')
+r = run('bar_test_media_choice.py')
+if r:
+    for where in ('inside', 'outside'):
+        expect(f'<audio> {where} player: bar appears', r[where]['bar'], 'shown')
+        expect(f'<audio> {where} player: time label follows <audio>', r[where]['time1'], '1:01 / 3:00:04')
+        expect(f'<audio> {where} player: time label updates', r[where]['time2'], '2:05 / 3:00:04')
+        expect(f'<audio> {where} player: data-ytao-src', r[where]['src_attr'], 'mse')
+        expect(f'<audio> {where} player: Details video line', r[where]['video_line'], lambda v: bool(v) and 'no video yet' not in v and 'MSE' in v)
+    expect('page errors', r['errors'], [])
+
+print('== bar_test_unmute.py (a tap on the bar counts as the first tap for auto-unmute)')
+r = run('bar_test_unmute.py')
+if r:
+    for name in ('default', 'autoUnmute_off'):
+        expect(f'{name}: bar shown over muted playback', [r[name]['bar'], r[name]['muted_before']], ['shown', True])
+        expect(f'{name}: next button acted', r[name]['next_calls'], 1)
+    expect('autoUnmute on: bar tap unmutes', r['default']['muted_after_tap'], False)
+    expect('autoUnmute off: stays muted', r['autoUnmute_off']['muted_after_tap'], True)
+    expect('page errors', r['errors'], [])
+
+print('== hidden_test.py (locked screen: no DOM work; catches up within ~1 s of becoming visible)')
+r = run('hidden_test.py')
+if r:
+    expect('visible: bar shown at 1:01', [r['visible_start']['bar'], r['visible_start']['time']], ['shown', '1:01 / 3:00:04'])
+    expect('visible: av / compact', [r['visible_start']['av'], r['visible_start']['compact']], ['audio', '1'])
+    expect('hidden: time label not repainted', r['hidden_time']['time'], '1:01 / 3:00:04')
+    expect('visible again: time label caught up', r['visible_again_time']['time'], '3:12 / 3:00:04')
+    expect('hidden: av / compact not rewritten', [r['hidden_av']['av'], r['hidden_av']['compact']], ['audio', '1'])
+    expect('visible again: av / compact updated', [r['visible_again_av']['av'], r['visible_again_av']['compact']], ['video', None])
+    expect('page errors', r['errors'], [])
+
 print(f'== browser checks: {"all passed" if not fails else str(fails) + " failed"}')
 sys.exit(1 if fails else 0)

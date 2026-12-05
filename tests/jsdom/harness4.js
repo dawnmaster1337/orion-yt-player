@@ -10,7 +10,7 @@ const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 function makeDom(url, body, settings) {
   const vc = new VirtualConsole(); const logs = [];
   vc.on('jsdomError', (e) => logs.push('JSDOMERR ' + e.message));
-  const dom = new JSDOM(`<!doctype html><html><head></head><body>${body}</body></html>`, { url, runScripts: 'dangerously', virtualConsole: vc });
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>${body}</body></html>`, { url, runScripts: 'dangerously', pretendToBeVisual: true /* document.hidden=false like a page in front */, virtualConsole: vc });
   const w = dom.window;
   w.eval(`window.ManagedMediaSource = class extends EventTarget { addSourceBuffer(){ return new EventTarget(); } static isTypeSupported(){ return true; } };
     HTMLMediaElement.prototype.pause = function(){}; HTMLMediaElement.prototype.play = function(){ return Promise.resolve(); };`);
@@ -64,9 +64,10 @@ const PR = (vid, desc) => ({ videoDetails: { videoId: vid, viewCount: '123456', 
     w.history.pushState({}, '', '/watch?v=vid333');
     w.document.dispatchEvent(new w.Event('yt-navigate-finish'));
     await tick(600);
-    ok(!/vid333/.test(w.document.getElementById('ytao-desc').getAttribute('data-vid')) , 'waits for matching player data (no wrong description shown)');
+    // v1.7.7: the previous video's block is removed (its timestamps would seek the new video), nothing wrong rendered
+    ok(!w.document.getElementById('ytao-desc'), 'waits for matching player data (no wrong or stale description shown)');
     // YouTube re-renders the metadata section and drops our block -> restored
-    w.document.getElementById('ytao-desc').remove();
+    const old = w.document.getElementById('ytao-desc'); if (old) old.remove();
     pr = PR('vid333', 'Third');
     await tick(1700);
     ok(/Third/.test((w.document.getElementById('ytao-desc') || {}).textContent || ''), 'block restored after YouTube re-renders the page');

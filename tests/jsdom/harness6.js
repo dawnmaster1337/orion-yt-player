@@ -11,7 +11,7 @@ function setup(url, body, settings, extra) {
   const vc = new VirtualConsole(); const logs = [];
   vc.on('jsdomError', (e) => logs.push('JSDOMERR ' + e.message));
   vc.on('log', (...a) => logs.push(a.join(' ')));
-  const dom = new JSDOM(`<!doctype html><html><head></head><body>${body}</body></html>`, { url, runScripts: 'dangerously', virtualConsole: vc });
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>${body}</body></html>`, { url, runScripts: 'dangerously', pretendToBeVisual: true /* document.hidden=false like a page in front */, virtualConsole: vc });
   const w = dom.window;
   w.eval(`window.ManagedMediaSource = class extends EventTarget { addSourceBuffer(){ return new EventTarget(); } static isTypeSupported(){ return true; } };
     HTMLMediaElement.prototype.pause = function(){}; HTMLMediaElement.prototype.play = function(){ return Promise.resolve(); };

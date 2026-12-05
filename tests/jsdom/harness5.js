@@ -10,7 +10,7 @@ const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 function setup(url, settings) {
   const vc = new VirtualConsole(); const logs = [];
   vc.on('jsdomError', (e) => logs.push('JSDOMERR ' + e.message));
-  const dom = new JSDOM(`<!doctype html><html><head></head><body><div id="movie_player"><video></video></div><div id="elsewhere">page</div></body></html>`, { url, runScripts: 'dangerously', virtualConsole: vc });
+  const dom = new JSDOM(`<!doctype html><html><head></head><body><div id="movie_player"><video></video></div><div id="elsewhere">page</div></body></html>`, { url, runScripts: 'dangerously', pretendToBeVisual: true /* document.hidden=false like a page in front */, virtualConsole: vc });
   const w = dom.window;
   w.eval(`window.ManagedMediaSource = class extends EventTarget { addSourceBuffer(t){ const s = new EventTarget(); s.t = t; return s; } static isTypeSupported(){ return true; } };
     HTMLMediaElement.prototype.pause = function(){}; HTMLMediaElement.prototype.play = function(){ return Promise.resolve(); };

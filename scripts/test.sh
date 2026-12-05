@@ -40,6 +40,14 @@ run "members-only hidden"               node harness6.js "$S" members
 run "members-only off"                  node harness6.js "$S" members-off
 run "exact dates (feed)"                node harness6.js "$S" dates-feed
 run "exact dates (watch)"               node harness6.js "$S" dates-watch
+run "SponsorBlock on <audio>"           node harness7.js "$S" sb-audio
+run "exact dates field mask"            node harness7.js "$S" dates-fieldmask
+run "unsafe video id"                   node harness7.js "$S" unsafe-vid
+run "exact dates skip titles"           node harness7.js "$S" dates-title
+run "no date lookup: mixes, undated"    node harness7.js "$S" dates-skip
+run "locked: track change stalls"      node harness8.js "$S" lock-stall
+run "locked: track change ok"          node harness8.js "$S" lock-ok
+run "locked: previews ignored"         node harness8.js "$S" lock-quiet
 echo "-- feed filter cost (informational):"; (cd "$J" && node perf.js "$S" 2>&1 | tail -3)
 
 if [ "${SKIP_BROWSER:-}" != "1" ]; then
