@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Audio-Only + Background Play (Orion iOS)
 // @namespace    https://github.com/dawnmaster1337/orion-yt-player
-// @version      1.1.0
-// @description  Audio-only YouTube for Orion on iPhone/iPad: strips the video stream (MediaSource + ManagedMediaSource), background / screen-locked play, lock-screen controls, audio quality picker, ad removal + auto-skip, feed ad cleanup, built-in SponsorBlock, no "Continue watching?" pauses, live streams fall back to video.
+// @version      1.2.1
+// @description  Audio-only YouTube for Orion on iPhone/iPad: strips the video stream, background / screen-locked play, lock-screen controls, audio quality picker, ad removal + auto-skip, built-in SponsorBlock, no Shorts anywhere, compact multi-column feeds, live streams fall back to video.
 // @author       orion-yt-player
 // @match        https://m.youtube.com/*
 // @match        https://www.youtube.com/*
@@ -64,6 +64,10 @@
     adSkip: true,          // mute + skip any ad that still plays (incl. server-stitched "SSAP" ads)
     feedClean: true,       // hide promoted cards / ad slots in feeds, search, watch page
     sponsorBlock: 'recommended', // 'off' | 'sponsors' | 'recommended' | 'aggressive'
+    noShorts: true,        // remove Shorts everywhere + redirect /shorts/ links to the normal player
+    gridCols: 3,           // feed columns in portrait (1 = YouTube default); landscape gets +2
+    gridScope: 'all',      // 'feeds' = home/subscriptions/channels, 'all' = + search, history, watch-page suggestions
+    declutter: true,       // drop Playables, community-post and "Breaking news" shelves from feeds
   };
   const KEY = 'settings';
   const POS_KEY = 'btnPos';
@@ -100,13 +104,19 @@
       realm: cfg.realm, fakeSB: 0, realSB: 0, droppedBytes: 0, mseKind: '',
       strictApplied: false, clampHits: 0, blockedPauses: 0, resumes: 0,
       hiddenSince: 0, lastVid: '', src: '', stripVid: '',
-      adsPruned: 0, adsSkipped: 0, formatsTuned: 0,
+      adsPruned: 0, adsSkipped: 0, formatsTuned: 0, shortsRemoved: 0, clutterRemoved: 0,
     };
     // Native decoder check, captured before anything is patched
     const MSEC = w.ManagedMediaSource || w.MediaSource || null;
     const nativeITS = MSEC && typeof MSEC.isTypeSupported === 'function' ? MSEC.isTypeSupported : null;
     const canDecode = (mime) => { try { return nativeITS ? !!callApply(nativeITS, MSEC, [mime]) : true; } catch (e) { return true; } };
     w.__YTAO__ = state;
+
+    // Shorts URL -> normal watch page, before anything else loads
+    if (cfg.noShorts) {
+      const sm = /^\/shorts\/([\w-]{6,})/.exec(w.location.pathname);
+      if (sm) { w.location.replace('/watch?v=' + sm[1]); return; }
+    }
 
     const setAttr = (k, v) => { try { root.setAttribute('data-ytao-' + k, String(v)); } catch (e) { } };
     const log = function () { try { w.console.log.apply(w.console, ['[ytao]'].concat([].slice.call(arguments))); } catch (e) { } };
@@ -327,8 +337,85 @@
       try { tuneFormats(pr); } catch (e) { log('tuneFormats error', e); }
     }
 
+    // ---- Feed pruning: Shorts + clutter removed from YouTube's data before it renders ----
+    const SHORTS_ONLY = { reelShelfRenderer: 1, shortsLockupViewModel: 1, shortsLockupViewModelV2: 1, reelItemRenderer: 1 };
+    const VIDEO_WRAPPERS = { richItemRenderer: 1, videoRenderer: 1, videoWithContextRenderer: 1, compactVideoRenderer: 1, gridVideoRenderer: 1, lockupViewModel: 1, playlistVideoRenderer: 1 };
+    const SECTION_WRAPPERS = { richSectionRenderer: 1, gridShelfViewModel: 1, shelfRenderer: 1, horizontalCardListRenderer: 1 };
+    const RE_SHORT_ITEM = /"reelWatchEndpoint"|"url":"\/shorts\//;
+    const RE_SHORT_SECTION = /"reelShelfRenderer"|"shortsLockupViewModel|"reelItemRenderer"|"isShorts":true|"reelWatchEndpoint"/;
+    const RE_CLUTTER = /"backstagePostThreadRenderer"|"postRenderer"|"miniGameCardViewModel"|"miniGameCardRenderer"|"FEmini_app_destination"|"(text|simpleText|content)":"(Breaking news|Playables|YouTube Playables|Latest YouTube posts)"/;
+    const FEED_KEYS = ['contents', 'onResponseReceivedActions', 'onResponseReceivedCommands', 'onResponseReceivedEndpoints', 'continuationContents', 'pivotBar', 'header'];
+    const strOf = (o) => { try { return JSON.stringify(o) || ''; } catch (e) { return ''; } };
+
+    function dropItem(el) {
+      if (!el || typeof el !== 'object' || Array.isArray(el)) return '';
+      const keys = Object.keys(el);
+      if (!keys.length || keys.length > 3) return '';
+      const k = keys[0];
+      if (cfg.noShorts) {
+        if (SHORTS_ONLY[k]) return 'shorts';
+        if (VIDEO_WRAPPERS[k] && RE_SHORT_ITEM.test(strOf(el))) return 'shorts';
+        if (SECTION_WRAPPERS[k] && RE_SHORT_SECTION.test(strOf(el))) return 'shorts';
+        if (k === 'pivotBarItemRenderer' && /"FEshorts"/.test(strOf(el))) return 'shorts';
+        if ((k === 'chipCloudChipRenderer' || k === 'chipViewModel') && /"(text|simpleText|content)":"Shorts"/.test(strOf(el))) return 'shorts';
+        if (k === 'tabRenderer' || k === 'expandableTabRenderer') {
+          const t = el[k] || {};
+          const url = t.endpoint && t.endpoint.commandMetadata && t.endpoint.commandMetadata.webCommandMetadata && t.endpoint.commandMetadata.webCommandMetadata.url;
+          if (t.title === 'Shorts' || (typeof url === 'string' && /\/shorts$/.test(url))) return 'shorts';
+        }
+      }
+      if (cfg.declutter && SECTION_WRAPPERS[k] && RE_CLUTTER.test(strOf(el))) return 'clutter';
+      return '';
+    }
+    function walkFeed(node, depth, ctx) {
+      if (!node || typeof node !== 'object' || depth > 60 || ++ctx.n > 300000) return;
+      if (Array.isArray(node)) {
+        let j = 0;
+        for (let i = 0; i < node.length; i++) {
+          const el = node[i];
+          const why = dropItem(el);
+          if (why) { ctx[why]++; continue; }
+          node[j++] = el;
+          walkFeed(el, depth + 1, ctx);
+        }
+        node.length = j;
+        return;
+      }
+      for (const k in node) {
+        if (k === 'streamingData' || k === 'playerConfig') continue;
+        const v = node[k];
+        if (v && typeof v === 'object') walkFeed(v, depth + 1, ctx);
+      }
+    }
+    function pruneFeed(o) {
+      if (!(cfg.noShorts || cfg.declutter) || !o || typeof o !== 'object') return;
+      let feedish = false;
+      for (const k of FEED_KEYS) if (k in o) { feedish = true; break; }
+      if (!feedish) return;
+      const ctx = { n: 0, shorts: 0, clutter: 0 };
+      walkFeed(o, 0, ctx);
+      if (ctx.shorts) { state.shortsRemoved += ctx.shorts; setAttr('shortsdata', state.shortsRemoved); }
+      if (ctx.clutter) { state.clutterRemoved += ctx.clutter; setAttr('clutter', state.clutterRemoved); }
+    }
+    if (cfg.noShorts || cfg.declutter) {
+      let initialData;
+      if (w.ytInitialData && typeof w.ytInitialData === 'object') { try { pruneFeed(w.ytInitialData); } catch (e) { } }
+      else {
+        try {
+          defProp(w, 'ytInitialData', {
+            configurable: true, enumerable: true,
+            get() { return initialData; },
+            set(v) { if (v && typeof v === 'object') { try { pruneFeed(v); } catch (e) { } } initialData = v; },
+          });
+        } catch (e) { }
+      }
+    }
+
     function pruneAny(o, depth) {
       if (!o || typeof o !== 'object') return o;
+      if (!Array.isArray(o)) {
+        try { pruneFeed(o); if (o.response && typeof o.response === 'object') pruneFeed(o.response); } catch (e) { }
+      }
       if (Array.isArray(o)) {
         if (!depth) for (let i = 0; i < o.length && i < 8; i++) pruneAny(o[i], 1); // [].playerResponse (mweb pbj)
         return o;
@@ -348,7 +435,7 @@
       return o;
     }
 
-    if (cfg.adPrune || cfg.audioQuality !== 'auto' || (cfg.audioOnly && cfg.clamp)) {
+    if (cfg.adPrune || cfg.audioQuality !== 'auto' || (cfg.audioOnly && cfg.clamp) || cfg.noShorts || cfg.declutter) {
       // JSON.parse (XHR responseText, inline data)
       const JP = w.JSON;
       const origParse = JP.parse;
@@ -376,7 +463,7 @@
         const origOpen = dOpen.value, respGet = dr.get;
         const open = function (method, url) {
           try {
-            if (/youtubei\/v1\/(player|next|reel)|\/player\?|get_watch|resolve_url/.test(String(url))) {
+            if (/youtubei\/v1\/(player|next|reel|browse|search|guide)|\/player\?|get_watch|resolve_url/.test(String(url))) {
               defProp(this, 'response', {
                 configurable: true,
                 get() { const v = callApply(respGet, this, []); if (v && typeof v === 'object') { try { pruneAny(v, 0); } catch (e) { } } return v; },
@@ -894,6 +981,7 @@
     lockButtons: settings.lockButtons === 'seek' ? 'seek' : 'tracks', realm,
     audioQuality: ['auto', 'high', 'aac', 'saver'].indexOf(settings.audioQuality) !== -1 ? settings.audioQuality : 'auto',
     adPrune: !!settings.adPrune, adSkip: !!settings.adSkip,
+    noShorts: !!settings.noShorts, declutter: !!settings.declutter,
   };
 
   let injectedVia = 'failed';
@@ -959,6 +1047,100 @@
     `);
   }
 
+  // No Shorts, anywhere (selectors: gijsdev "Hide YouTube Shorts" list 2026-04, rybak mobile userstyle)
+  if (settings.noShorts) {
+    GM_addStyle(`
+      [data-ytao-noshort],
+      ytm-reel-shelf-renderer, ytd-reel-shelf-renderer,
+      ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2,
+      ytm-rich-section-renderer:has(ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, .ShortsLockupViewModelHostEndpoint, a[href^="/shorts/"]),
+      grid-shelf-view-model:has(ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, a[href^="/shorts/"]),
+      ytm-rich-item-renderer:has(a[href^="/shorts/"]),
+      ytm-video-with-context-renderer:has(ytm-thumbnail-overlay-time-status-renderer[data-style="SHORTS"]),
+      ytm-video-with-context-renderer:has(a[href^="/shorts/"]),
+      ytm-compact-video-renderer:has(a[href^="/shorts/"]),
+      ytm-pivot-bar-item-renderer:has(.pivot-shorts), ytm-pivot-bar-item-renderer:has(a[href="/shorts"]),
+      yt-tab-shape[tab-title="Shorts"],
+      ytm-chip-cloud-chip-renderer:has([aria-label="Shorts"]),
+      ytd-rich-shelf-renderer[is-shorts], ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
+      ytd-rich-item-renderer:has(a[href^="/shorts/"]),
+      ytd-video-renderer:has(ytd-thumbnail-overlay-time-status-renderer[overlay-style="SHORTS"]),
+      ytd-video-renderer:has(a[href^="/shorts/"]), ytd-compact-video-renderer:has(a[href^="/shorts/"]),
+      ytd-grid-video-renderer:has(a[href^="/shorts/"]), ytd-notification-renderer:has(a[href^="/shorts/"]),
+      ytd-guide-entry-renderer:has(a[title="Shorts"]), ytd-mini-guide-entry-renderer:has(a[title="Shorts"])
+      { display: none !important; }
+    `);
+  }
+
+  // Compact multi-column feeds
+  GM_addStyle(`
+    html[data-ytao-grid="2"] { --ytao-cols: 2; --ytao-zoom: .92; }
+    html[data-ytao-grid="3"] { --ytao-cols: 3; --ytao-zoom: .76; }
+    html[data-ytao-grid="4"] { --ytao-cols: 4; --ytao-zoom: .66; }
+    @media (orientation: landscape) and (min-width: 640px) {
+      html[data-ytao-grid="2"] { --ytao-cols: 4; }
+      html[data-ytao-grid="3"] { --ytao-cols: 5; }
+      html[data-ytao-grid="4"] { --ytao-cols: 6; }
+    }
+    html[data-ytao-grid] [data-ytao-gridp] {
+      display: grid !important;
+      grid-template-columns: repeat(var(--ytao-cols), minmax(0, 1fr)) !important;
+      column-gap: 8px !important; row-gap: 14px !important;
+      padding-left: 8px !important; padding-right: 8px !important;
+      box-sizing: border-box !important; width: auto !important; max-width: none !important;
+      align-items: start !important;
+    }
+    html[data-ytao-grid] [data-ytao-gridp] > * { grid-column: 1 / -1; }
+    html[data-ytao-grid] [data-ytao-gridrow] { display: contents !important; }
+    html[data-ytao-grid] [data-ytao-gridp] [data-ytao-card] {
+      grid-column: auto !important; width: auto !important; max-width: none !important; min-width: 0 !important;
+      margin: 0 !important; padding: 0 !important; zoom: var(--ytao-zoom);
+    }
+    /* --- card internals: give the text the full card width --- */
+    html[data-ytao-grid] [data-ytao-card] { position: relative !important; }
+    html[data-ytao-grid] [data-ytao-card] ytm-media-item { margin: 0 !important; padding: 0 !important; }
+    html[data-ytao-grid] [data-ytao-card] :is(.details, .upper-details) {
+      position: static !important; margin: 6px 0 0 !important; padding: 0 !important;
+    }
+    html[data-ytao-grid] [data-ytao-card] :is(.media-item-info, .media-item-metadata, [data-ytao-text]) {
+      flex: 1 1 auto !important; width: 100% !important; min-width: 0 !important;
+      margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important;
+    }
+    /* avatar column removed entirely (3-4 columns) */
+    html[data-ytao-grid="3"] [data-ytao-card] :is(.media-channel, [data-ytao-avatar], ytm-channel-thumbnail-with-link-renderer),
+    html[data-ytao-grid="4"] [data-ytao-card] :is(.media-channel, [data-ytao-avatar], ytm-channel-thumbnail-with-link-renderer),
+    html[data-ytao-grid="3"] [data-ytao-card] :is(a[href^="/@"], a[href^="/channel/"]):has(img),
+    html[data-ytao-grid="4"] [data-ytao-card] :is(a[href^="/@"], a[href^="/channel/"]):has(img) { display: none !important; }
+    /* ⋮ menu floats on the thumbnail's top-right corner instead of eating a text column */
+    html[data-ytao-grid] [data-ytao-card] :is(.media-item-menu, [data-ytao-menu]) {
+      position: absolute !important; top: 4px !important; right: 4px !important; left: auto !important; bottom: auto !important;
+      z-index: 3 !important; margin: 0 !important; width: auto !important; height: auto !important;
+      background: rgba(0,0,0,.55) !important; border-radius: 999px !important; color: #fff !important;
+    }
+    /* title: 3 lines, same font size */
+    html[data-ytao-grid] [data-ytao-card] :is(h3, h4, [role="heading"], .media-item-headline) {
+      display: -webkit-box !important; -webkit-box-orient: vertical !important; -webkit-line-clamp: 3 !important;
+      overflow: hidden !important; max-height: none !important; margin: 0 0 3px !important; white-space: normal !important;
+    }
+    /* channel · views · age: wrap naturally instead of being cut mid-word */
+    html[data-ytao-grid] [data-ytao-card] :is(.media-item-byline, ytm-badge-and-byline-renderer, [class*="BadgeAndBylineRendererHost"]) {
+      display: block !important; white-space: normal !important; max-height: none !important;
+      overflow: visible !important; -webkit-line-clamp: unset !important; text-overflow: clip !important;
+    }
+    html[data-ytao-grid] [data-ytao-card] [class*="BadgeAndBylineRendererItem"],
+    html[data-ytao-grid] [data-ytao-card] .media-item-byline > * {
+      display: inline !important; white-space: normal !important; overflow: visible !important;
+      text-overflow: clip !important; max-width: none !important; -webkit-line-clamp: unset !important;
+    }
+    /* channel name on its own line (1 line, ellipsis), "views • age" underneath */
+    html[data-ytao-grid] [data-ytao-card] [class*="BadgeAndBylineRendererHost"] > [class*="BadgeAndBylineRendererItemByline"]:first-child {
+      display: block !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important;
+    }
+    html[data-ytao-grid] [data-ytao-card] [class*="BadgeAndBylineRendererHost"] > [class*="BadgeAndBylineRendererItemByline"]:first-child + [class*="BadgeAndBylineRendererSeparator"] {
+      display: none !important;
+    }
+  `);
+
   // ---------------------------------------------------------------------------
   // Helpers shared by menu + pill
   // ---------------------------------------------------------------------------
@@ -1002,12 +1184,122 @@
       'Audio quality:    ' + AQ_LABEL[settings.audioQuality] + ' | playing: ' + (attr('afmt') || 'unknown') + ' | responses tuned: ' + (attr('tuned') || 0),
       'Ads:              removal ' + onoff(settings.adPrune) + ' (' + (attr('pruned') || 0) + ' stripped) | auto-skip ' + onoff(settings.adSkip) + ' (' + (attr('skipped') || 0) + ' skipped) | feed ' + onoff(settings.feedClean),
       'SponsorBlock:     ' + SB_LABEL[settings.sponsorBlock] + ' | segments: ' + sb.count + ' | skipped: ' + sb.skipped + (sb.err ? ' | error: ' + sb.err : ''),
+      'No Shorts:        ' + onoff(settings.noShorts) + ' | removed from data: ' + (attr('shortsdata') || 0) + ' | hidden on page: ' + layout.shortsHidden,
+      'Layout:           ' + (settings.gridCols > 1 ? settings.gridCols + ' columns (' + (settings.gridScope === 'all' ? 'everywhere' : 'feeds only') + ')' : 'YouTube default') + ' | grids found: ' + layout.gridBoxes + ' | declutter ' + onoff(settings.declutter) + ' (' + (attr('clutter') || 0) + ' shelves)',
       '',
       'Orion: Settings → Browsing → Enable Background Audio must be ON.',
       'Tap this panel to close.',
     ];
     return lines.join('\n');
   }
+
+  // ---------------------------------------------------------------------------
+  // Layout: Shorts sweep/redirect + multi-column grid (DOM only, works in any realm)
+  // ---------------------------------------------------------------------------
+  const CARD_SEL = 'ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-grid-video-renderer, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer';
+  const ROW_SEL = 'ytd-rich-grid-row, ytm-rich-grid-row';
+  const SHORTS_BOX = CARD_SEL + ', ytm-rich-section-renderer, ytd-rich-section-renderer, grid-shelf-view-model, ytm-reel-shelf-renderer, ytd-reel-shelf-renderer, ytm-shelf-renderer, ytd-shelf-renderer, ytd-notification-renderer, yt-lockup-view-model, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2';
+  const SHORTS_LABELLED = 'ytm-pivot-bar-item-renderer, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer, yt-tab-shape, ytm-chip-cloud-chip-renderer, yt-chip-cloud-chip-renderer, chip-view-model, ytm-chip-view-model';
+  const layout = { shortsHidden: 0, gridBoxes: 0 };
+
+  function shortsId(href) { const m = /\/shorts\/([\w-]{6,})/.exec(href || ''); return m ? m[1] : ''; }
+
+  if (settings.noShorts) {
+    // Tapping any leftover Shorts link opens it in the normal player instead
+    document.addEventListener('click', (e) => {
+      const a = e.target && e.target.closest ? e.target.closest('a[href*="/shorts/"]') : null;
+      const id = a && shortsId(a.getAttribute('href'));
+      if (!id) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      location.href = '/watch?v=' + id;
+    }, true);
+  }
+
+  function sweepShorts() {
+    for (const a of document.querySelectorAll('a[href^="/shorts/"], a[href*="youtube.com/shorts/"]')) {
+      const box = a.closest(SHORTS_BOX) || a;
+      if (!box.hasAttribute('data-ytao-noshort')) { box.setAttribute('data-ytao-noshort', ''); layout.shortsHidden++; }
+    }
+    for (const el of document.querySelectorAll(SHORTS_LABELLED)) {
+      if (!el.hasAttribute('data-ytao-noshort') && (el.textContent || '').trim() === 'Shorts') { el.setAttribute('data-ytao-noshort', ''); layout.shortsHidden++; }
+    }
+    const id = location.pathname.indexOf('/shorts/') === 0 && shortsId(location.pathname);
+    if (id) location.replace('/watch?v=' + id);
+  }
+
+  function gridPage() {
+    const p = location.pathname;
+    if (p === '/' || p === '/feed/subscriptions' || /^\/(@|channel\/|c\/|user\/)/.test(p)) return true;
+    return settings.gridScope === 'all' && (p === '/results' || p === '/watch' || p.indexOf('/feed/') === 0);
+  }
+
+  // Fallback tagging for card layouts that don't use ytm-media-item's class names
+  const MENU_SEL = '.media-item-menu, ytm-menu-renderer, button[aria-label*="ction menu" i], button[aria-label^="More actions" i]';
+  const AVATAR_SEL = '.media-channel, ytm-profile-icon, yt-avatar-shape, a[href^="/@"] img, a[href^="/channel/"] img';
+  function tagCardParts(card) {
+    if (card.hasAttribute('data-ytao-parts')) return;
+    const menu = card.querySelector(MENU_SEL);
+    if (!menu) return; // card not rendered yet - try again next pass
+    const m = menu.closest('.media-item-menu') || menu.closest('ytm-menu-renderer') || menu;
+    if (card.contains(m)) m.setAttribute('data-ytao-menu', '');
+    const av = card.querySelector(AVATAR_SEL);
+    if (av) {
+      let el = av.closest('.media-channel') || av.closest('a') || av;
+      while (el.parentElement && el.parentElement !== card && el.parentElement.children.length === 1) el = el.parentElement;
+      if (el !== card) el.setAttribute('data-ytao-avatar', '');
+    }
+    const h = card.querySelector('h3, h4, [role="heading"]');
+    if (h) {
+      // text column = the heading's ancestor that sits beside the avatar/menu in the details row
+      let t = h;
+      while (t.parentElement && t.parentElement !== card && !t.parentElement.contains(m)) t = t.parentElement;
+      if (t !== card) t.setAttribute('data-ytao-text', '');
+    }
+    card.setAttribute('data-ytao-parts', '');
+  }
+
+  function applyGrid() {
+    const cols = Math.max(1, Math.min(4, parseInt(settings.gridCols, 10) || 1));
+    const on = cols > 1 && gridPage();
+    if (!on) { root.removeAttribute('data-ytao-grid'); return; }
+    if (root.getAttribute('data-ytao-grid') !== String(cols)) root.setAttribute('data-ytao-grid', String(cols));
+    for (const c of document.querySelectorAll(CARD_SEL)) {
+      const p = c.parentElement;
+      if (!p || p.closest(CARD_SEL)) continue; // nested inside another card
+      if (!c.hasAttribute('data-ytao-card')) c.setAttribute('data-ytao-card', '');
+      tagCardParts(c);
+      const row = p.closest(ROW_SEL);
+      if (row && row.parentElement) {
+        if (!row.hasAttribute('data-ytao-gridrow')) row.setAttribute('data-ytao-gridrow', '');
+        if (p !== row && !p.hasAttribute('data-ytao-gridrow')) p.setAttribute('data-ytao-gridrow', '');
+        if (!row.parentElement.hasAttribute('data-ytao-gridp')) { row.parentElement.setAttribute('data-ytao-gridp', ''); layout.gridBoxes++; }
+      } else if (!p.hasAttribute('data-ytao-gridp')) {
+        p.setAttribute('data-ytao-gridp', ''); layout.gridBoxes++;
+      }
+    }
+  }
+
+  let layoutQueued = false;
+  function layoutPass() {
+    layoutQueued = false;
+    try { if (settings.noShorts) sweepShorts(); } catch (e) { }
+    try { applyGrid(); } catch (e) { }
+  }
+  function queueLayout() {
+    if (layoutQueued) return;
+    layoutQueued = true;
+    setTimeout(layoutPass, 120);
+  }
+  function startLayout() {
+    layoutPass();
+    try { new MutationObserver(queueLayout).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) { }
+    document.addEventListener('yt-navigate-finish', queueLayout, true);
+    addEventListener('popstate', queueLayout);
+    setInterval(layoutPass, 2000);
+  }
+  if (document.body) startLayout();
+  else document.addEventListener('DOMContentLoaded', startLayout, { once: true });
 
   // ---------------------------------------------------------------------------
   // Toast
@@ -1136,6 +1428,10 @@
     GM_registerMenuCommand('⏭ Ad auto-skip: ' + st(settings.adSkip), () => toggle('adSkip', true));
     GM_registerMenuCommand('🧽 Hide feed ads: ' + st(settings.feedClean), () => toggle('feedClean', true));
     GM_registerMenuCommand('⏩ SponsorBlock: ' + SB_LABEL[settings.sponsorBlock] + ' (tap to cycle)', () => cycle('sponsorBlock', SB_ORDER));
+    GM_registerMenuCommand('🙅 Hide Shorts everywhere: ' + st(settings.noShorts), () => toggle('noShorts', true));
+    GM_registerMenuCommand('▦ Feed columns: ' + (settings.gridCols > 1 ? settings.gridCols : 'YouTube default') + ' (tap to cycle)', () => cycle('gridCols', [1, 2, 3, 4]));
+    GM_registerMenuCommand('▦ Columns apply to: ' + (settings.gridScope === 'all' ? 'Everywhere' : 'Feeds only'), () => cycle('gridScope', ['feeds', 'all']));
+    GM_registerMenuCommand('🧹 Declutter feeds (Playables, posts, news): ' + st(settings.declutter), () => toggle('declutter', true));
     GM_registerMenuCommand('⚙️ Strict audio-only stream request: ' + st(settings.strict), () => toggle('strict', true));
     GM_registerMenuCommand('⚙️ 144p video clamp (fallback): ' + st(settings.clamp), () => toggle('clamp', true));
     GM_registerMenuCommand('⚙️ Force MSE / hide native HLS: ' + st(settings.forceMSE), () => toggle('forceMSE', true));
