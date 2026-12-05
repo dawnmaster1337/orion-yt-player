@@ -1,0 +1,14 @@
+const fs=require('fs');const {JSDOM}=require('jsdom');
+const SRC=fs.readFileSync(process.argv[2],'utf8');
+const dom=new JSDOM('<!doctype html><html><head></head><body></body></html>',{url:'https://m.youtube.com/',runScripts:'dangerously'});
+const w=dom.window;
+Object.assign(w,{GM_getValue:(k,d)=>d,GM_setValue:()=>{},GM_registerMenuCommand:()=>{},GM_addStyle:()=>{},GM_addElement:()=>{},GM_info:{injectInto:'page',script:{version:'t'}},GM_xmlhttpRequest:()=>{}});w.unsafeWindow=w;
+w.eval(SRC);
+const item=(i,short)=>({richItemRenderer:{content:{videoWithContextRenderer:{videoId:'v'+i,title:{runs:[{text:'A fairly long video title number '+i}]},thumbnail:{thumbnails:[{url:'https://i.ytimg.com/vi/x/hq.jpg',width:480,height:360}]},navigationEndpoint:short?{reelWatchEndpoint:{videoId:'s'+i}}:{watchEndpoint:{videoId:'v'+i}},menu:{items:new Array(6).fill({menuServiceItemRenderer:{text:{runs:[{text:'x'}]}}})}}}}});
+const big={contents:{grid:{contents:Array.from({length:600},(_,i)=>item(i,i%7===0))}}};
+const txt=JSON.stringify(big);
+const nativeParse=JSON.parse;
+let t=Date.now();for(let i=0;i<5;i++)nativeParse(txt);const base=(Date.now()-t)/5;
+t=Date.now();let r;for(let i=0;i<5;i++)r=w.JSON.parse(txt);const hooked=(Date.now()-t)/5;
+console.log('feed JSON size', (txt.length/1024).toFixed(0)+'KB', '| native parse', base.toFixed(1)+'ms', '| with Shorts filter', hooked.toFixed(1)+'ms', '| items left', r.contents.grid.contents.length, '/ 600');
+process.exit(0);
