@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Audio-Only + Background Play (Orion iOS)
 // @namespace    https://github.com/dawnmaster1337/orion-yt-player
-// @version      1.7.9
+// @version      1.7.10
 // @description  Audio-only YouTube for Orion on iPhone/iPad: strips the video stream, background / screen-locked play, lock-screen controls, tap-to-expand control panel (audio/video mode, audio + video quality), ad removal + auto-skip, built-in SponsorBlock, no Shorts anywhere, compact multi-column feeds, always-expanded descriptions, live streams fall back to video.
 // @author       orion-yt-player
 // @match        https://m.youtube.com/*
@@ -73,6 +73,7 @@
     exactDates: true,      // DD/MM/YYYY instead of "4 yr ago" (feeds: one small cached lookup per visible video)
     compactPlayer: true,   // Audio mode: slim thumbnail strip instead of a 16:9 black box (portrait)
     oledBlack: true,       // pure black instead of dark grey when YouTube is in dark theme (OLED battery)
+    gapBridge: false,      // experimental: while locked, a silent looping <audio> keeps iOS audio alive between playlist tracks
     noAutoplay: true,      // a freshly opened watch page waits for your tap instead of starting by itself (muted on iOS)
     autoUnmute: true,      // YouTube auto-starts a video muted: unmute at once (or pause so play gives sound), else on your first tap
     audioBar: true,        // Audio mode: our own big seek bar + skip/track buttons on the slim player strip
@@ -701,11 +702,11 @@
     // ---------------- Locked-screen diagnostics ----------------
     // A timeline of what happens while the phone is locked, for track changes that stall until unlock
     // (Details → "Locked screen"). Event-driven; the frame counter is one flag check per frame while visible.
-    const ld = { log: [], lockedAt: 0, lastTick: 0, rafHeld: 0, endedAt: 0, verdict: '', title: '' };
+    const ld = { log: [], lockedAt: 0, lastTick: 0, rafHeld: 0, endedAt: 0, verdict: '', title: '', el: null };
     const hms = (t) => { const x = new w.Date(t), p = (n) => (n < 10 ? '0' : '') + n; return p(x.getHours()) + ':' + p(x.getMinutes()) + ':' + p(x.getSeconds()); };
     function ldLog(msg) {
       ld.log.push(hms(now()) + ' ' + msg);
-      if (ld.log.length > 20) ld.log.shift();
+      if (ld.log.length > 30) ld.log.shift();
       setAttr('lockdiag', (ld.verdict ? ld.verdict + '\n' : '') + ld.log.join('\n'));
     }
     function ldBeat() {
@@ -722,13 +723,17 @@
         if (ld.lockedAt) return;
         ld.lockedAt = ld.lastTick = now(); ld.rafHeld = 0; ld.endedAt = 0;
         try { const md = w.navigator.mediaSession && w.navigator.mediaSession.metadata; ld.title = (md && md.title) || ''; } catch (e) { ld.title = ''; }
-        ldLog('locked');
+        ld.el = getVideo();
+        let as = '';
+        try { const s = w.navigator.audioSession; as = s ? ' | audio session: ' + (s.type || '?') + (s.state ? '/' + s.state : '') : ''; } catch (e) { }
+        ldLog('locked' + (ld.el ? ' | playing through <' + ld.el.tagName.toLowerCase() + '>' : '') + as);
       } else if (ld.lockedAt) {
         ldBeat();
         if (ld.endedAt) ld.verdict = 'Last lock: track ended ' + hms(ld.endedAt) + ', next track did NOT start until unlock';
         ldLog('unlocked after ' + Math.round((now() - ld.lockedAt) / 1000) + ' s' + (ld.rafHeld > 0 ? ' | ' + ld.rafHeld + ' frame jobs were waiting' : ''));
         ld.lockedAt = 0; ld.endedAt = 0;
       }
+      if (cfg.gapBridge) w.setTimeout(() => { try { bridgeCheck(); } catch (e) { } }, 0); // lock / unlock
     }
     for (const ev of ['ended', 'emptied', 'loadstart', 'loadedmetadata', 'playing', 'pause', 'waiting', 'stalled', 'error']) {
       d.addEventListener(ev, (e) => {
@@ -737,6 +742,8 @@
         if (!v || v !== getVideo()) return;
         const t = typeof v.currentTime === 'number' ? v.currentTime.toFixed(1) : '?';
         if (ev === 'ended') ld.endedAt = now();
+        if (ld.el && v !== ld.el) ldLog('player switched to a NEW <' + v.tagName.toLowerCase() + '> element'); // a new element has no playback permission
+        ld.el = v;
         if (ev === 'playing' && ld.endedAt) {
           ld.verdict = 'Last lock: next track started while locked, ' + ((now() - ld.endedAt) / 1000).toFixed(1) + ' s after the previous ended';
           ld.endedAt = 0;
@@ -744,6 +751,22 @@
         ldLog(ev + ' t=' + t + (ev === 'loadstart' ? ' ' + currentVid() : '') + (ev === 'error' && v.error ? ' code=' + v.error.code : '') + (v.muted ? ' muted' : ''));
       }, true);
     }
+    // Why play() of the player element fails while locked: NotAllowedError = iOS refused (no gesture / audio
+    // session can't restart in the background), AbortError = interrupted by a new load.
+    try {
+      const MPd = w.HTMLMediaElement.prototype, opd = MPd.play;
+      if (typeof opd === 'function') {
+        MPd.play = function () {
+          const r = callApply(opd, this, arguments);
+          try {
+            if (ld.lockedAt && r && typeof r.then === 'function' && this === getVideo()) {
+              r.then(() => { }, (err) => { if (ld.lockedAt) ldLog('play() rejected: ' + ((err && err.name) || err)); });
+            }
+          } catch (e) { }
+          return r;
+        };
+      }
+    } catch (e) { }
     try {
       const nRaf = w.requestAnimationFrame;
       if (typeof nRaf === 'function') {
@@ -760,6 +783,11 @@
     // ---------------- Background play ----------------
     let intentUntil = 0;
     const markIntent = (ms) => { intentUntil = now() + (ms || 2000); };
+    // You have pressed play (or anything) yourself on this page: a tap on the page or the bar, or a button on the
+    // lock screen, Control Center, headphones or a car (Media Session). Until then a page that starts by itself is
+    // paused (noAutoplay) and a muted autoplay is unmuted (autoUnmute).
+    let sawTap = false;
+    const ownMedia = new w.WeakSet(); // our own elements (gap bridge): never treated as the player
     let realHidden = () => !!d.hidden; // replaced by the native getter when bgPlay spoofs visibility
 
     if (!cfg.bgPlay) d.addEventListener('visibilitychange', () => ldVis(realHidden()), true);
@@ -808,10 +836,11 @@
         const origPause = pd.value;
         const g = function () {
           try {
-            if (realHidden() && now() > intentUntil && !this.ended && this.isConnected) {
+            if (realHidden() && now() > intentUntil && !this.ended && this.isConnected && !ownMedia.has(this)) {
               state.blockedPauses++;
               setAttr('blocked', state.blockedPauses);
               log('blocked background pause()');
+              if (ld.lockedAt) ldLog('blocked a pause() (not from you)');
               return;
             }
           } catch (e) { }
@@ -831,6 +860,7 @@
               state.resumes++;
               setAttr('resumes', state.resumes);
               log('auto-resume after background pause');
+              if (ld.lockedAt) ldLog('auto-resumed after a pause');
               try { const p = v.play(); if (p && p.catch) p.catch(() => { }); } catch (err) { }
             }
           }, 400);
@@ -882,6 +912,12 @@
         const suppressed = cfg.lockButtons === 'seek' ? trackActs : seekActs;
         const master = (action) => function (details) {
           markIntent(2500);
+          // A lock-screen / car / headphone button is your own action (WebKit runs it as a user gesture), like a
+          // tap: without this a playlist started from the car had every next track paused by noAutoplay.
+          sawTap = true;
+          if (ld.lockedAt) ldLog('button: ' + action + ' (lock screen / car / headphones)');
+          if (action === 'play') { try { unmuteOnce(); } catch (e) { } }
+          try { bridge.refused = false; bridgePrime(); } catch (e) { log('bridge prime failed', e); }
           const h = pageHandlers.get(action);
           try { return h ? callApply(h, this, [details]) : defaults[action](details); } catch (e) { log('media action error', action, e); }
         };
@@ -927,6 +963,88 @@
           ],
         });
       } catch (e) { }
+    }
+
+    // ---------------- Gap bridge (experimental, off by default) ----------------
+    // WebKit turns the audio session off the moment an <audio> track ends, and iOS won't turn it back on for a
+    // locked (background) app, so the next playlist track can't start until unlock. While the phone is locked and
+    // the player plays with sound, a detached, looping, unmuted <audio> of digital silence keeps "playing audio"
+    // true across the gap between tracks (WebKit doesn't look at the samples). It is primed (played once) inside
+    // your first tap or lock-screen/car button, since starting it later needs a gesture. Stops on unlock, when you
+    // pause, or 30 s after the player stopped (end of the playlist). Detached, so getVideo() never sees it.
+    const bridge = { el: null, primed: false, on: false, starts: 0, err: '', idleSince: 0, why: '', refused: false };
+    function bridgeAttr() {
+      if (!cfg.gapBridge) return;
+      setAttr('bridge', (bridge.primed ? 'ready' : 'not primed yet: tap the page or press play') + (bridge.on ? ' | ON now' : '') +
+        ' | started ' + bridge.starts + 'x' + (bridge.why ? ' | last stop: ' + bridge.why : '') + (bridge.err ? ' | error: ' + bridge.err : ''));
+    }
+    function bridgeEl() {
+      if (bridge.el) return bridge.el;
+      const n = 4000, buf = new w.ArrayBuffer(44 + n), dv = new w.DataView(buf); // 0.5 s, 8 kHz, 8-bit mono silence
+      const str = (o, t) => { for (let i = 0; i < t.length; i++) dv.setUint8(o + i, t.charCodeAt(i)); };
+      str(0, 'RIFF'); dv.setUint32(4, 36 + n, true); str(8, 'WAVE'); str(12, 'fmt ');
+      dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+      dv.setUint32(24, 8000, true); dv.setUint32(28, 8000, true); dv.setUint16(32, 1, true); dv.setUint16(34, 8, true);
+      str(36, 'data'); dv.setUint32(40, n, true);
+      for (let i = 0; i < n; i++) dv.setUint8(44 + i, 128);
+      const a = d.createElement('audio');
+      a.loop = true; a.preload = 'auto';
+      a.setAttribute('data-ytao-bridge', '1');
+      a.src = w.URL.createObjectURL(new w.Blob([buf], { type: 'audio/wav' }));
+      ownMedia.add(a);
+      bridge.el = a;
+      return a;
+    }
+    const mainAudible = () => { const v = getVideo(); return !!(v && !v.paused && !v.ended && !v.muted); };
+    function bridgePlay(why) {
+      const a = bridgeEl();
+      if (!bridge.on) { bridge.on = true; bridge.starts++; bridge.idleSince = 0; if (ld.lockedAt) ldLog('gap bridge on (' + why + ')'); }
+      try {
+        const r = a.play();
+        if (r && typeof r.then === 'function') r.then(() => { }, (err) => {
+          bridge.on = false; bridge.refused = true; bridge.err = (err && err.name) || String(err); // no retry until unlock or a button
+          if (ld.lockedAt) ldLog('gap bridge play() rejected: ' + bridge.err);
+          bridgeAttr();
+        });
+      } catch (e) { bridge.on = false; bridge.refused = true; bridge.err = e.name || String(e); }
+      bridgeAttr();
+    }
+    function bridgeStop(why) {
+      if (!bridge.on) return;
+      bridge.on = false; bridge.why = why; bridge.idleSince = 0;
+      try { bridge.el.pause(); } catch (e) { }
+      if (ld.lockedAt) ldLog('gap bridge off (' + why + ')');
+      bridgeAttr();
+    }
+    function bridgePrime() { // call only inside a user gesture
+      if (!cfg.gapBridge || bridge.primed) return;
+      const a = bridgeEl();
+      try {
+        const r = a.play();
+        const done = () => { bridge.primed = true; bridge.err = ''; if (!bridge.on) { try { a.pause(); } catch (e) { } } bridgeAttr(); };
+        if (r && typeof r.then === 'function') r.then(done, (err) => { bridge.err = 'prime: ' + ((err && err.name) || err); bridgeAttr(); });
+        else done();
+      } catch (e) { bridge.err = 'prime: ' + (e.name || e); bridgeAttr(); }
+    }
+    function bridgeCheck() { // on lock, on player events, on the 1.5 s tick
+      if (!cfg.gapBridge || !bridge.primed) return;
+      if (!realHidden()) { bridge.refused = false; bridgeStop('unlocked'); return; }
+      if (mainAudible()) { bridge.idleSince = 0; if (!bridge.on && !bridge.refused) bridgePlay('locked, playing'); return; }
+      if (bridge.on) {
+        if (!bridge.idleSince) bridge.idleSince = now();
+        else if (now() - bridge.idleSince > 30000) bridgeStop('player stopped for 30 s');
+      }
+    }
+    if (cfg.gapBridge) {
+      bridgeAttr();
+      try { if (w.navigator.audioSession) w.navigator.audioSession.type = 'playback'; } catch (e) { }
+      // window capture: runs before the controls bar stops its own taps
+      for (const t of ['touchend', 'click']) w.addEventListener(t, (e) => { if (e.isTrusted) bridgePrime(); }, true);
+      d.addEventListener('playing', (e) => { if (e.target === getVideo()) bridgeCheck(); }, true);
+      d.addEventListener('pause', (e) => {
+        if (e.target !== getVideo() || e.target.ended) return;
+        if (now() < intentUntil) bridgeStop('you paused'); // your pause: let the car/lock screen show paused
+      }, true);
     }
 
     // ---------------- Keep-alive (inactivity pause) ----------------
@@ -1315,7 +1433,7 @@
     d.addEventListener('yt-navigate-finish', () => w.setTimeout(safeGap, 500), true);
 
     // ---------------- Auto-unmute (YouTube starts some videos muted without a tap) ----------------
-    let unmutedFor = '', sawTap = false;
+    let unmutedFor = '';
     function unmuteOnce() { // call only inside a trusted gesture
       sawTap = true;
       if (!cfg.autoUnmute || w.location.pathname !== '/watch') return;
@@ -1333,22 +1451,25 @@
     // it starts: the browser either keeps playing with sound (element already allowed) or pauses it (WebKit:
     // un-muted without a gesture -> playback pauses), so the first tap on play starts with sound. After a tap the
     // first-tap path above takes over (and a mute you chose is never undone). Once per video.
-    let autoTriedFor = '', stopFor = '', stops = 0;
+    let autoTriedFor = '', stopFor = '', stops = 0, openVid = '';
     function unmuteAutoplay(e) {
       const v = e.target;
       if (!v || v !== getVideo() || w.location.pathname !== '/watch') return;
       if (v.closest && v.closest('ytm-thumbnail-cover, .video-preview-shim')) return;
       const vid = currentVid();
       if (!vid) return;
+      if (!openVid) openVid = vid; // the video this page opened with
       // No autoplay on page load: until your first tap, a watch page that starts by itself is paused (nothing plays
-      // or downloads until you press play; your tap gives sound). Videos you pick later, and the next track, play.
-      if (cfg.noAutoplay && !sawTap) {
+      // or downloads until you press play; your tap gives sound). Only the video the page opened with: the next
+      // track always plays, however the first one was started.
+      if (cfg.noAutoplay && !sawTap && vid === openVid) {
         if (stopFor !== vid) { stopFor = vid; stops = 0; }
         if (stops++ < 3) { // YouTube may retry; don't fight it forever
           markIntent(1000); // let the pause through the background guard (page opened in the background)
           const p = getPlayer();
           try { if (p && typeof p.pauseVideo === 'function') p.pauseVideo(); else v.pause(); } catch (err) { }
           setAttr('autoplay', vid + ' stopped (no autoplay): tap play');
+          if (ld.lockedAt) ldLog('autoplay on open stopped ' + vid);
           log('autoplay on page load stopped');
           return;
         }
@@ -1358,6 +1479,11 @@
       if (!v.muted) { setAttr('autounmute', vid + ' started with sound'); return; }
       if (sawTap || unmutedFor === vid || inAd || root.getAttribute('data-ytao-sbmute') === '1') {
         setAttr('autounmute', vid + ' started muted' + (sawTap ? ' after a tap: left as is (first tap unmutes)' : ''));
+        return;
+      }
+      if (realHidden()) { // locked: WebKit would pause it (un-muted without a gesture), so it stays muted
+        setAttr('autounmute', vid + ' started muted while locked: left as is (tap to unmute)');
+        if (ld.lockedAt) ldLog('muted autoplay left muted (locked)');
         return;
       }
       const p = getPlayer();
@@ -1751,6 +1877,7 @@
     function onTick() {
       tickN++;
       ldBeat();
+      if (cfg.gapBridge) { try { bridgeCheck(); } catch (e) { } }
       const vid = currentVid();
       if (vid !== state.lastVid) {
         if (ld.lockedAt) ldLog('page now on ' + vid);
@@ -1839,7 +1966,7 @@
     videoCap: ['720', '480', '360'].indexOf(String(settings.videoCap)) !== -1 ? +settings.videoCap : 0,
     hideMembers: !!settings.hideMembers, exactDates: !!settings.exactDates,
     compactPlayer: !!settings.compactPlayer, autoUnmute: !!settings.autoUnmute, noAutoplay: !!settings.noAutoplay,
-    audioBar: !!settings.audioBar,
+    audioBar: !!settings.audioBar, gapBridge: !!settings.gapBridge,
   };
   root.setAttribute('data-ytao-skip', String([10, 15, 30].indexOf(+settings.skipSecs) !== -1 ? +settings.skipSecs : 10));
 
@@ -2204,6 +2331,7 @@
       'Strict flags:     ' + (attr('strict') === '1' ? 'applied' : 'not applied') + ' | 144p clamp hits: ' + (attr('clamp') || 0),
       'Background guard: ' + onoff(settings.bgPlay) + ' | pauses blocked: ' + (attr('blocked') || 0) + ' | auto-resumes: ' + (attr('resumes') || 0),
       'Autoplay on open: ' + (settings.noAutoplay ? 'off' : 'on') + (attr('autoplay') ? ' | ' + attr('autoplay') : ''),
+      'Gap bridge:       ' + (settings.gapBridge ? 'on | ' + (attr('bridge') || 'not started') : 'off') + ' (experimental)',
       'Auto-unmute:      ' + onoff(settings.autoUnmute) + (attr('autounmute') ? ' | last muted autoplay: ' + attr('autounmute') : ''),
       'Anti auto-pause:  ' + onoff(settings.noAutoPause) + ' | lock screen: ' + (settings.lockButtons === 'seek' ? '±10 s' : 'next/prev'),
       'Controls bar:     ' + (settings.audioBar ? (attr('barwhy') || '?') + ' | ' + (attr('bardbg') || 'no taps yet') : 'off'),
@@ -2520,6 +2648,7 @@
     GM_registerMenuCommand('📏 Compact player in Audio mode: ' + st(settings.compactPlayer), () => toggle('compactPlayer', true));
     GM_registerMenuCommand('⚫ OLED black: ' + st(settings.oledBlack), () => toggle('oledBlack', true));
     GM_registerMenuCommand('▶️ Autoplay when a page opens: ' + st(!settings.noAutoplay), () => toggle('noAutoplay', true));
+    GM_registerMenuCommand('🔒 Locked-playlist gap bridge (experimental): ' + st(settings.gapBridge), () => toggle('gapBridge', true));
     GM_registerMenuCommand('🔊 Auto-unmute muted autoplay: ' + st(settings.autoUnmute), () => toggle('autoUnmute', true));
     GM_registerMenuCommand('⏯ Audio controls bar: ' + st(settings.audioBar), () => toggle('audioBar', true));
     GM_registerMenuCommand('⏩ Skip buttons: ' + settings.skipSecs + ' s', () => {
@@ -2598,6 +2727,8 @@
       opts: [[10, '10 s'], [15, '15 s'], [30, '30 s']] },
     { key: 'noAutoplay', label: 'Autoplay on open',
       opts: [[true, 'Off'], [false, 'On']] },
+    { key: 'gapBridge', label: 'Locked gaps', note: () => 'experimental: playlists on a locked phone',
+      opts: [[false, 'Off'], [true, 'Bridge']] },
     { key: 'lockButtons', label: 'Lock screen',
       opts: [['tracks', '⏮ ⏭ Tracks'], ['seek', '± 10 s']] },
   ];

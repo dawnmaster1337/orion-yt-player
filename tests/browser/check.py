@@ -123,6 +123,19 @@ if r:
     expect('visible again: av / compact updated', [r['visible_again_av']['av'], r['visible_again_av']['compact']], ['video', None])
     expect('page errors', r['errors'], [])
 
+print('== bridge_test.py (experimental gap bridge: silent WAV primes on a tap, plays on lock, stops on unlock; real <audio>)')
+r = run('bridge_test.py')
+if r:
+    expect('bridge not primed before a tap', r['before_tap']['bridge'], lambda v: v and v.startswith('not primed'))
+    expect('player play after tap', r['play'], 'ok')
+    expect('bridge primed by the tap (WAV decodes + plays)', r['after_tap']['bridge'], 'ready | started 0x')
+    expect('bridge ON while locked + playing', r['locked']['bridge'], 'ready | ON now | started 1x')
+    expect('timeline shows bridge on', r['locked']['lock'], lambda v: v and 'gap bridge on (locked, playing)' in v)
+    expect('player keeps playing with the bridge on', r['locked']['mainPaused'], False)
+    expect('bridge stops on unlock', r['unlocked']['bridge'], lambda v: v and 'last stop: unlocked' in v and 'ON now' not in v)
+    expect('bridge element never in the page', [r['before_tap']['inPage'], r['locked']['inPage']], [0, 0])
+    expect('page errors', r['errors'], [])
+
 print('== autoplay_test.py (no autoplay: a watch page that starts before the first tap is paused; real <audio>)')
 r = run('autoplay_test.py')
 if r:
