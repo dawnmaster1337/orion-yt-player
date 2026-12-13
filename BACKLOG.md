@@ -1,4 +1,4 @@
-# Backlog / open items (as of v1.7.8, 06/12/2026)
+# Backlog / open items (as of v1.7.10, 13/12/2026)
 
 ## Verify on device (owner)
 - **Details → "Video element" / "Now playing"** said "no video yet" even while audio played. Fixed in v1.7.6 by making `getVideo()` accept the `<audio>` element, but the owner hasn't confirmed it. Other features that read the element should benefit too, also unconfirmed:
@@ -12,12 +12,34 @@
   - the 15/30 s skip setting;
   - landscape (where the bar should hide).
 
-## Playlist stalls on a locked phone (tester report 06/12/2026) — 1.7.8 ships diagnostics
-Symptom: next track kept the old title at 0:00 and played only after unlock (Bluetooth audio, playlist).
-Ask the tester to reproduce on 1.7.8, then unlock and screenshot Details → "Locked screen". Read it as:
-- "no script timer ran for N s" + "did NOT start until unlock": iOS suspended the page during the silent gap between tracks (WebKit keeps a background page alive only while it is audible, bug 173932). Fix direction: keep the page audible across the gap, e.g. ask the player for the next track a moment before the end, or bridge the load with a primed silent `<audio>`/AudioContext. Test whether "silent" counts as audible.
-- timers kept running but no `loadstart`/`playing` for the new video: something waits on YouTube's scheduler, which uses `requestAnimationFrame` because of the visibility spoof ("N frame jobs were waiting"). Fix direction: while really hidden, run held frame callbacks from a ~1 s timer (what YouTube's scheduler would do if it knew it was hidden).
-- `loadstart` then `error`/`stalled`: a network or decoder failure in the background; look at the code.
+## Playlist stalls on a locked phone — OPEN, cause on the phone not confirmed
+Reports: a tester on 06/12/2026 (next track kept the old title at 0:00 and played only after unlock; Bluetooth), the owner on 11/12/2026 (still happens, mostly with car Bluetooth, looks like it's still playing). No Details screenshot yet. v1.7.10 is the build to test; the plan is in `HANDOFF.md`.
+
+**Reading Details → "Locked screen":**
+
+| Timeline shows | Means | Fix direction |
+|---|---|---|
+| `button: pause` shortly before the stall | The car, headphones or lock screen sent a pause | Look at the order of events. Decide whether a pause right after `ended` should be ignored |
+| `autoplay on open stopped` after the first track | The 1.7.9 bug is back | `sawTap` / `openVid` in the Auto-unmute section |
+| `no script timer ran for N s` + `did NOT start until unlock` | iOS suspended the page in the silent gap | Bridge on. If it was already on, see "Untried" |
+| `play() rejected: NotAllowedError` | iOS refused to start audio in the background | Same as the row above |
+| `player switched to a NEW <…> element` before the refusal | The new element never got permission from a tap | Keep or prime the element YouTube switches to |
+| Timers ran, but no `loadstart`/`playing`; `N frame jobs were waiting` | YouTube's scheduler waits for animation frames that a locked phone never gives | Run held frame callbacks from a ~1 s timer while really hidden |
+| `loadstart`, then `error`/`stalled` | Network or decoder failure in the background | Look at the error code |
+
+**Research, 11/12/2026.** A subagent read WebKit's source. Nobody has re-checked it, it wasn't tested on a device, and we don't know which WebKit revision the owner's iOS runs.
+- When an `<audio>` element ends and nothing else is playing, WebKit deactivates the audio session at once ([MediaSessionManagerCocoa.mm](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/audio/cocoa/MediaSessionManagerCocoa.mm), `sessionWillEndPlayback`). Audio mode plays through `<audio>`. iOS refuses to activate a non-mixable session from the background ([Apple forum](https://developer.apple.com/forums/thread/748239)). **This is the leading theory.**
+- Grace timers: the audio category drops after 2 s, and the process keeps its "audible" hold for 10 s.
+- "Audible" means playing, unmuted and with an audio track. WebKit doesn't look at the samples, so silence counts. That is why Bridge might work.
+- On iOS, `<video>` with sound and Web Audio are paused in the background; `<audio>` isn't. Don't build the bridge on an AudioContext.
+- Lock-screen and car buttons run as a user gesture.
+- Coming in a later WebKit ([a09645c](https://github.com/WebKit/WebKit/commit/a09645c2ee47c1aa9191f8fba1a0c60ce3cdc10e)): a hidden page needs a gesture to start audible playback, unless another element is already playing audio or a track ended less than 10 s ago.
+- Same symptom elsewhere: [Brave on iOS](https://community.brave.app/t/youtube-not-playing-next-song-or-failing-to-play-song-when-iphone-screen-is-locked/650864), [WebKit 261554](https://bugs.webkit.org/show_bug.cgi?id=261554), [Orion 12181](https://orionfeedback.org/d/12181-auto-play-next-video-on-youtube-broken-ios) (stalls on an ad between tracks).
+- Not found: a published, working example of silent-audio bridging on a locked iPhone, or evidence that cars send "pause" when audio goes quiet.
+
+**Untried, in order:**
+1. While locked, call `player.nextVideo()` about 1 s before the end, so `ended` never happens. Loading can outlast the 2 s grace timer, so combine it with Bridge.
+2. Run held `requestAnimationFrame` jobs on a timer while really hidden.
 
 ## Verify on device after 1.7.7 (owner)
 - Phone in **light** mode: watch page and feeds readable (was black on black).
