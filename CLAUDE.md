@@ -54,14 +54,14 @@ The live scripts load today's YouTube with an iPhone user agent (Chromium; Playw
 
 ## GitHub (all development happens here)
 
-The home of the project is a **private** GitHub repo (`git remote get-url origin`). Nothing lives only on a local disk.
+The home of the project is a **public** GitHub repo (`git remote get-url origin`; private until 15/12/2026). Nothing lives only on a local disk. Everything pushed is public at once, so rule 11 applies to every push, PR body, comment and release note.
 - **`main` = builds the owner has confirmed on his phone.** Every change goes on a branch (`fix/…`, `feat/…`, `diag/…`) and reaches `main` through a pull request. Merge only after the owner says the build works on device (or for docs/tests-only changes). Commit and push only when the owner asks.
 - **CI** (`.github/workflows/test.yml`) runs `scripts/test.sh` on every push to `main` and on every PR. It is green only in mocks, so the PR description must say what's verified on device and what isn't.
 - **Releases** (`.github/workflows/release.yml`): after the merge, tag `vX.Y.Z` (it must equal `@version`) and push the tag. CI creates a GitHub release with the `.user.js` and the zip attached, using the notes from `CHANGELOG.md`. Tags `v1.1.0`…`v1.7.6` predate the repo.
 - **Accounts:** a machine may have several GitHub logins, and the active `gh` account may not be the repo owner (`gh auth status` shows this). If so, don't switch it. Prefix `gh` with the owner's token: `GH_TOKEN="$(gh auth token --user "$(git remote get-url origin | cut -d/ -f4)")" gh pr create …`. `git push` then needs a repo-local credential helper in `.git/config` that calls `gh auth token --user <owner>`. `.git/config` isn't cloned, so set this up again on a new machine. With one login, `gh auth setup-git` is enough.
 - **Merge from the CLI, not GitHub's merge button:** `git switch main && git merge --ff-only <branch> && git push`, which closes the PR as merged. A merge made on GitHub writes a commit with the account's timezone and email; a fast-forward writes none. Rebase the branch onto `main` first if it isn't a fast-forward.
 - **Commit in UTC:** `TZ=UTC git commit …`, so commit times don't carry the local timezone. Commit metadata stays `Claude <noreply@anthropic.com>` (repo-local `user.name`/`user.email`; set them after every fresh clone, or the commit carries the machine's own identity).
-- **Builds for testing before merge:** hand the owner the branch's `.user.js` as before (or the CI artifact). Don't tag unconfirmed builds.
+- **Builds for testing before merge:** hand the owner the branch's `.user.js`, either as a file or as its raw link (`https://raw.githubusercontent.com/<owner>/<repo>/<branch>/src/youtube-audio-only-orion.user.js`, no login needed), which Violentmonkey installs directly. Don't tag unconfirmed builds.
 
 **Release checklist:**
 1. Work on a branch. Bump `@version`: a patch bump for fixes, a minor bump for features. Keep `@name` and `@namespace` unchanged: Violentmonkey matches on those to *replace* the installed script instead of adding a duplicate. (1.7.8 changed `@namespace` once, to the repo URL.)
