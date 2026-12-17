@@ -1,6 +1,8 @@
 # CLAUDE.md — ytao-orion
 
-Violentmonkey userscript that turns mobile YouTube into an audio-only, ad-free, Shorts-free, battery-friendly player inside the **Orion browser on iPhone** (WebKit). One file: `src/youtube-audio-only-orion.user.js` (~2,600 lines, v1.7.9).
+**Resuming work? Read `HANDOFF.md` first:** current state, what's waiting on the owner, new-machine setup.
+
+Violentmonkey userscript that turns mobile YouTube into an audio-only, ad-free, Shorts-free, battery-friendly player inside the **Orion browser on iPhone** (WebKit). One file: `src/youtube-audio-only-orion.user.js` (~3,000 lines; `main` is v1.7.9, v1.7.10 is in a PR).
 
 The owner uses it daily on an iPhone 16 Pro / 17 Pro class phone (402×874 pt, @3x, OLED). He's terse, wants evidence rather than guesses, and expects research before claims. He installs builds himself, by opening the `.user.js` in Violentmonkey or importing the zip.
 
@@ -29,14 +31,18 @@ The owner uses it daily on an iPhone 16 Pro / 17 Pro class phone (402×874 pt, @
     - dates as DD/MM/YYYY;
     - minimal data and battery use;
     - tap targets ≥ 44 pt;
-    - every feature is toggleable from the Violentmonkey menu.
+    - every feature is toggleable from the Violentmonkey menu;
+    - speed through parallel subagents for independent work (research, tests, live probes), without losing quality;
+    - commands run through the CLI rather than asking him to click through web pages;
+    - he tests every build on his phone before a merge. "Seems good" or similar is the go-ahead, and "merge + release" means all of step 6 in the release checklist.
+11. **Nothing that identifies the owner goes into the repo:** no real name, email, local username, home path, key or token in tracked files, commits, PRs or release notes. Call him "the owner". Check the diff for these before every commit and push.
 
 ## Workflow
 
 ```bash
 cd tests/jsdom && npm ci && cd ../..                  # once
 uv venv .venv && uv pip install --python .venv/bin/python playwright && .venv/bin/python -m playwright install chromium   # once
-PATH="$PWD/.venv/bin:$PATH" scripts/test.sh   # full suite: 29 jsdom harness runs + Playwright checks; must print ALL GREEN
+PATH="$PWD/.venv/bin:$PATH" scripts/test.sh   # full suite: 34 jsdom harness runs + Playwright checks; must print ALL GREEN
 SKIP_BROWSER=1 scripts/test.sh  # jsdom only (seconds)
 scripts/build-zip.sh            # dist/ytao-orion-v<ver>-violentmonkey.zip
 .venv/bin/python tests/live/live_probe.py src/youtube-audio-only-orion.user.js --engine chromium      # REAL m.youtube.com, needs network
@@ -48,14 +54,14 @@ The live scripts load today's YouTube with an iPhone user agent (Chromium; Playw
 
 ## GitHub (all development happens here)
 
-The home of the project is a **private** GitHub repo (`git remote get-url origin`). Nothing lives only on a local disk.
+The home of the project is a **public** GitHub repo (`git remote get-url origin`; private until 15/12/2026). Nothing lives only on a local disk. Everything pushed is public at once, so rule 11 applies to every push, PR body, comment and release note.
 - **`main` = builds the owner has confirmed on his phone.** Every change goes on a branch (`fix/…`, `feat/…`, `diag/…`) and reaches `main` through a pull request. Merge only after the owner says the build works on device (or for docs/tests-only changes). Commit and push only when the owner asks.
 - **CI** (`.github/workflows/test.yml`) runs `scripts/test.sh` on every push to `main` and on every PR. It is green only in mocks, so the PR description must say what's verified on device and what isn't.
 - **Releases** (`.github/workflows/release.yml`): after the merge, tag `vX.Y.Z` (it must equal `@version`) and push the tag. CI creates a GitHub release with the `.user.js` and the zip attached, using the notes from `CHANGELOG.md`. Tags `v1.1.0`…`v1.7.6` predate the repo.
-- **Accounts:** this machine has two GitHub logins and the active `gh` account is not the repo owner. Don't switch it. Prefix `gh` with the owner's token: `GH_TOKEN="$(gh auth token --user "$(git remote get-url origin | cut -d/ -f4)")" gh pr create …`. `git push` already goes as the owner through a repo-local credential helper in `.git/config`.
+- **Accounts:** a machine may have several GitHub logins, and the active `gh` account may not be the repo owner (`gh auth status` shows this). If so, don't switch it. Prefix `gh` with the owner's token: `GH_TOKEN="$(gh auth token --user "$(git remote get-url origin | cut -d/ -f4)")" gh pr create …`. `git push` then needs a repo-local credential helper in `.git/config` that calls `gh auth token --user <owner>`. `.git/config` isn't cloned, so set this up again on a new machine. With one login, `gh auth setup-git` is enough.
 - **Merge from the CLI, not GitHub's merge button:** `git switch main && git merge --ff-only <branch> && git push`, which closes the PR as merged. A merge made on GitHub writes a commit with the account's timezone and email; a fast-forward writes none. Rebase the branch onto `main` first if it isn't a fast-forward.
-- **Commit in UTC:** `TZ=UTC git commit …`, so commit times don't carry the local timezone. Commit metadata stays `Claude <noreply@anthropic.com>` (repo-local `user.name`/`user.email`).
-- **Builds for testing before merge:** hand the owner the branch's `.user.js` as before (or the CI artifact). Don't tag unconfirmed builds.
+- **Commit in UTC:** `TZ=UTC git commit …`, so commit times don't carry the local timezone. Commit metadata stays `Claude <noreply@anthropic.com>` (repo-local `user.name`/`user.email`; set them after every fresh clone, or the commit carries the machine's own identity).
+- **Builds for testing before merge:** hand the owner the branch's `.user.js`, either as a file or as its raw link (`https://raw.githubusercontent.com/<owner>/<repo>/<branch>/src/youtube-audio-only-orion.user.js`, no login needed), which Violentmonkey installs directly. Don't tag unconfirmed builds.
 
 **Release checklist:**
 1. Work on a branch. Bump `@version`: a patch bump for fixes, a minor bump for features. Keep `@name` and `@namespace` unchanged: Violentmonkey matches on those to *replace* the installed script instead of adding a duplicate. (1.7.8 changed `@namespace` once, to the repo URL.)
@@ -85,6 +91,10 @@ PAGE PAYLOAD  ytaoPayload(w,cfg)   page realm, self-contained
   initial player response          early live detection -> bypass (live falls back to video)
   L2 + L3: MediaSource patching    isTypeSupported/canPlayType 144p clamp, fake video SourceBuffer (MMS + MS)
   Background play                  visibility spoof, pause guard (unless user intent), auto-resume, Media Session
+  Locked-screen diagnostics        (v1.7.8, extended 1.7.10) `ld` timeline + verdict -> data-ytao-lockdiag
+  Gap bridge                       (v1.7.10, experimental, off) detached silent looping <audio> while locked; its element
+                                   is in `ownMedia` so the pause guard lets us stop it, and stays out of the DOM so
+                                   getVideo() never finds it
   Keep-alive                       inactivity pause prevention
   Ad auto-skip                     event-driven + SSAP stats poll; inAd flag
   Always-expanded description      renders description from player response, linkified
@@ -107,7 +117,7 @@ Floating button + panel            pill (tap = panel, long-press = Details, drag
 ```
 
 **Cross-realm attributes on `<html>`:**
-- Payload → userscript: `data-ytao-{realm, av, strip, compact, ad, afmt, pruned, skipped, tuned, clamp, fake, src, mse, hidden, blocked, resumes, members, shortsdata, clutter, datesfetched, bypass, evlog, bardbg, barwhy, lockdiag, …}`.
+- Payload → userscript: `data-ytao-{realm, av, strip, compact, ad, afmt, pruned, skipped, tuned, clamp, fake, src, mse, hidden, blocked, resumes, members, shortsdata, clutter, datesfetched, bypass, evlog, bardbg, barwhy, lockdiag, autoplay, autounmute, bridge, …}`.
 - Userscript → payload: `data-ytao-skip`, `data-ytao-sbmute`.
 - Layout tags: `data-ytao-card/hide/grid/oled/spacer/spacerpad/bar`.
 
@@ -146,6 +156,7 @@ Floating button + panel            pill (tap = panel, long-press = Details, drag
   - `tests/jsdom/harness7.js`: SponsorBlock on `<audio>`, date field mask, titles never rewritten, no lookups for mixes, unsafe video ids.
   - `tests/jsdom/harness8.js`: the locked-screen timeline in Details (v1.7.8).
   - `autoplay_test.py` (real Chromium media element), harness8 `autoplay-*`: no autoplay on open, unmute of muted autoplay (v1.7.9).
+  - harness8 `autoplay-car`, `autoplay-locked-muted`, `lock-newel`, `bridge`, `bridge-off`, and `bridge_test.py` (real Chromium media element): car/lock-screen start, new diagnostics, gap bridge (v1.7.10).
 - `render*.py`: ad-hoc before/after screenshots. Not part of the suite.
 - **Limits:** the mocks reproduce the DOM and event behaviour, not YouTube's player logic or iOS media policy. Treat a green suite as necessary, not sufficient.
 

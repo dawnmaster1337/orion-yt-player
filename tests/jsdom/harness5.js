@@ -39,7 +39,7 @@ const pup = (w, el) => el.dispatchEvent(new w.MouseEvent('pointerup', { bubbles:
     pdown(w, pill); pup(w, pill); await tick(20);
     ok(!panel.hidden && pill.getAttribute('aria-expanded') === 'true', 'tap button -> panel expands');
     const rows = [...panel.querySelectorAll('.ytao-p-row')].map((r) => r.querySelector('.ytao-p-label').firstChild.textContent);
-    ok(rows.join('|') === 'Mode|Audio quality|Video quality|SponsorBlock|Skip buttons|Autoplay on open|Lock screen', 'rows: ' + rows.join(', '));
+    ok(rows.join('|') === 'Mode|Audio quality|Video quality|SponsorBlock|Skip buttons|Autoplay on open|Locked gaps|Lock screen', 'rows: ' + rows.join(', '));
     const pressed = (label) => { const r = [...panel.querySelectorAll('.ytao-p-row')].find((x) => x.querySelector('.ytao-p-label').firstChild.textContent === label); return [...r.querySelectorAll('button')].find((b) => b.getAttribute('aria-pressed') === 'true').textContent; };
     ok(pressed('Mode') === '🎧 Audio' && pressed('Audio quality') === 'Auto' && pressed('SponsorBlock') === 'Most', 'current settings shown as selected');
     ok(/used when Mode is Video/.test(panel.textContent), 'video quality row explains it applies in Video mode');

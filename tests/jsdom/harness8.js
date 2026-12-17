@@ -1,5 +1,5 @@
 // v1.7.8: locked-screen diagnostics (Details -> "Locked screen") for track changes that stall until unlock
-//   node harness8.js <script.user.js> lock-stall | lock-ok | lock-quiet | autoplay-sound | autoplay-paused | autoplay-off | autoplay-stop
+//   node harness8.js <script.user.js> lock-stall | lock-ok | lock-quiet | autoplay-sound | autoplay-paused | autoplay-off | autoplay-stop | autoplay-car | autoplay-locked-muted | lock-newel | bridge | bridge-off
 const fs = require('fs');
 const nodeCrypto = require('crypto');
 const { JSDOM, VirtualConsole } = require('jsdom');
@@ -119,7 +119,7 @@ const PLAYER = `<div id="movie_player" class="html5-video-player"><div class="ht
     await tick(20);
     const t = diag(w);
     ok(!/^Last lock/.test(t), 'no verdict without a track change');
-    ok(!/ended|playing/.test(t), 'preview element events ignored');
+    ok(!/ended t=|playing t=/.test(t), 'preview element events ignored');
     ok(/locked/.test(t) && /unlocked after \d+ s/.test(t), 'lock and unlock logged');
     noErrors(logs);
   }
@@ -182,6 +182,152 @@ const PLAYER = `<div id="movie_player" class="html5-video-player"><div class="ht
     for (let i = 0; i < 4; i++) fire(w, a, 'playing');
     ok(pv === 3, 'YouTube retrying is not fought forever (3 pauses, got ' + pv + ')');
     noErrors(logs);
+  }
+
+
+  // v1.7.10, car Bluetooth: the playlist is started from the car / lock screen (Media Session play), never by a
+  // tap on the page. 1.7.9 counted only page taps, so every next track was paused by "no autoplay on open".
+  if (MODE === 'autoplay-car') {
+    const { w, logs } = setup('https://m.youtube.com/watch?v=carTrack001&list=PLx', PLAYER, {}, lockable);
+    const a = w.document.querySelector('audio');
+    const p = w.document.getElementById('movie_player');
+    let pv = 0, play = 0, unMuteCalls = 0;
+    p.pauseVideo = () => { pv++; }; p.playVideo = () => { play++; }; p.unMute = () => { unMuteCalls++; };
+    a.muted = true;
+    await tick(50);
+    fire(w, a, 'playing'); // YouTube's own start on page open
+    ok(pv === 1, 'autoplay on open still stopped (got ' + pv + ' pauses)');
+    setLock(w, true);
+    const h = w.navigator.mediaSession.h.play;
+    ok(typeof h === 'function', 'Media Session play handler installed');
+    h({ action: 'play' }); // car / steering-wheel play
+    ok(play === 1, 'car play reaches the player (playVideo)');
+    ok(a.muted === false && unMuteCalls === 1, 'car play counts as your gesture: unmuted');
+    fire(w, a, 'playing');
+    ok(pv === 1, 'the start you asked for from the car is not paused (got ' + pv + ' pauses)');
+    // next tracks while locked
+    for (const id of ['carTrack002', 'carTrack003']) {
+      fire(w, a, 'ended');
+      w.history.pushState({}, '', '/watch?v=' + id + '&list=PLx');
+      fire(w, a, 'loadstart'); fire(w, a, 'playing');
+    }
+    ok(pv === 1, 'next tracks on the locked phone are never paused (got ' + pv + ' pauses)');
+    const t = diag(w);
+    ok(/button: play \(lock screen \/ car \/ headphones\)/.test(t), 'Details timeline shows the car button');
+    noErrors(logs);
+  }
+
+  // The next track may start without any tap or button (opened page, then a track change): it plays, and a muted
+  // autoplay on a locked phone is left muted (an unmute without a gesture would make WebKit pause it).
+  if (MODE === 'autoplay-locked-muted') {
+    const { w, logs } = setup('https://m.youtube.com/watch?v=lockMute001&list=PLx', PLAYER, {}, lockable);
+    const a = w.document.querySelector('audio');
+    const p = w.document.getElementById('movie_player');
+    let pv = 0, unMuteCalls = 0; p.pauseVideo = () => { pv++; }; p.unMute = () => { unMuteCalls++; };
+    await tick(50);
+    fire(w, a, 'playing');
+    ok(pv === 1, 'video the page opened with: stopped');
+    setLock(w, true);
+    w.history.pushState({}, '', '/watch?v=lockMute002&list=PLx');
+    a.muted = true;
+    fire(w, a, 'playing'); await tick(700);
+    ok(pv === 1, 'a different (next) video is not stopped by "no autoplay on open"');
+    ok(a.muted === true && unMuteCalls === 0, 'muted autoplay while locked is left muted (not paused by WebKit)');
+    ok(/lockMute002 started muted while locked/.test(w.document.documentElement.getAttribute('data-ytao-autounmute') || ''), 'Details says why');
+    noErrors(logs);
+  }
+
+
+  // v1.7.10 diagnostics: a new player element and a refused play() while locked are named in the timeline.
+  if (MODE === 'lock-newel') {
+    const rej = (w) => {
+      lockable(w);
+      const P = w.HTMLMediaElement.prototype, op = P.play;
+      P.play = function () { if (w.__playRej) { const e = new Error('x'); e.name = w.__playRej; return Promise.reject(e); } return op.call(this); };
+    };
+    const { w, logs } = setup('https://m.youtube.com/watch?v=newEl000001&list=PLx', PLAYER, {}, rej);
+    const a = w.document.querySelector('audio');
+    await tick(50);
+    setLock(w, true);
+    fire(w, a, 'ended');
+    const b = w.document.createElement('audio'); b.className = 'video-stream html5-main-video'; b.src = 'blob:https://m.youtube.com/lock-2';
+    a.replaceWith(b);
+    fire(w, b, 'loadstart');
+    w.__playRej = 'NotAllowedError';
+    b.play().catch(() => {});
+    await tick(20);
+    const t = diag(w);
+    ok(/locked \| playing through <audio>/.test(t), 'lock line names the element type');
+    ok(/player switched to a NEW <audio> element/.test(t), 'a new player element is reported');
+    ok(/play\(\) rejected: NotAllowedError/.test(t), 'play() refusal named');
+    noErrors(logs);
+  }
+
+  // v1.7.10 experimental gap bridge (Locked gaps = Bridge): primed by a gesture, plays silence while locked and the
+  // player plays with sound, keeps playing across the track change, stops on unlock / your pause / 30 s idle.
+  if (MODE === 'bridge' || MODE === 'bridge-off') {
+    const own = { play: 0, pause: 0 };
+    const counting = (w) => {
+      lockable(w);
+      w.URL.createObjectURL = () => 'blob:https://m.youtube.com/bridge'; // jsdom lacks it (WebKit has it)
+      const P = w.HTMLMediaElement.prototype, op = P.play, opp = P.pause;
+      P.play = function () {
+        if (this.getAttribute && this.getAttribute('data-ytao-bridge')) { own.play++; if (w.__bridgeRej) { const e = new Error('x'); e.name = 'NotAllowedError'; return Promise.reject(e); } return Promise.resolve(); }
+        if (w.__playRej && this.isConnected) { const e = new Error('x'); e.name = w.__playRej; return Promise.reject(e); }
+        return op.call(this);
+      };
+      P.pause = function () { if (this.getAttribute && this.getAttribute('data-ytao-bridge')) own.pause++; return opp.call(this); };
+    };
+    const { w, logs } = setup('https://m.youtube.com/watch?v=bridge00001&list=PLx', PLAYER, MODE === 'bridge' ? { gapBridge: true } : {}, counting);
+    const a = w.document.querySelector('audio');
+    const p = w.document.getElementById('movie_player');
+    let paused = true; Object.defineProperty(a, 'paused', { configurable: true, get: () => paused });
+    p.playVideo = () => { paused = false; }; p.pauseVideo = () => { paused = true; fire(w, a, 'pause'); };
+    await tick(50);
+    const attr = () => w.document.documentElement.getAttribute('data-ytao-bridge') || '';
+    w.navigator.mediaSession.h.play({ action: 'play' }); // your play (lock screen / car): a gesture -> primes
+    await tick(20);
+    fire(w, a, 'playing');
+    if (MODE === 'bridge-off') {
+      setLock(w, true); await tick(20);
+      ok(own.play === 0 && attr() === '', 'off by default: no bridge element played, nothing in Details');
+      setLock(w, false);
+      noErrors(logs);
+    } else {
+      ok(own.play === 1 && own.pause === 1 && /^ready/.test(attr()), 'primed inside the gesture, then paused while visible (' + attr() + ')');
+      setLock(w, true); await tick(20);
+      ok(own.play === 2 && / ON now/.test(attr()), 'locked + playing with sound: bridge on');
+      ok(/gap bridge on \(locked, playing\)/.test(diag(w)), 'timeline: gap bridge on');
+      // track change: old one ends, player silent for a while; the pause guard must not keep our pause from working later
+      fire(w, a, 'ended'); fire(w, a, 'emptied'); fire(w, a, 'loadstart');
+      ok(own.pause === 1, 'bridge keeps playing across the track change');
+      fire(w, a, 'playing');
+      setLock(w, false); await tick(20);
+      ok(own.pause === 2 && !/ON now/.test(attr()) && /last stop: unlocked/.test(attr()), 'unlock: bridge paused (not blocked by the background guard)');
+      // lock again, then you pause from the lock screen -> bridge off so the car shows paused
+      setLock(w, true); await tick(20);
+      ok(/ ON now/.test(attr()), 'on again at the next lock');
+      w.navigator.mediaSession.h.pause({ action: 'pause' });
+      await tick(20);
+      ok(/last stop: you paused/.test(attr()) && own.pause === 3, 'your lock-screen pause stops the bridge');
+      // play again from the car, then the playlist ends: stops 30 s later (on the tick)
+      w.navigator.mediaSession.h.play({ action: 'play' }); fire(w, a, 'playing'); await tick(20);
+      ok(/ ON now/.test(attr()), 'car play: bridge back on');
+      fire(w, a, 'ended'); paused = true;
+      await tick(1700); // first tick sees the idle player
+      w.__clock += 31000;
+      await tick(1700);
+      ok(/last stop: player stopped for 30 s/.test(attr()), 'playlist over: bridge stops after 30 s idle (' + attr() + ')');
+      // iOS refuses the bridge while locked: one try per lock, no retry flood on the 1.5 s tick
+      w.__bridgeRej = true;
+      w.navigator.mediaSession.h.play({ action: 'play' }); paused = false; fire(w, a, 'playing'); await tick(1700); await tick(1700);
+      const tries = (diag(w).match(/gap bridge play\(\) rejected: NotAllowedError/g) || []).length;
+      ok(tries === 1 && /error: NotAllowedError/.test(attr()), 'refused bridge: tried once this lock (' + tries + ')');
+      w.__bridgeRej = false;
+      ok(w.document.querySelectorAll('audio[data-ytao-bridge]').length === 0, 'bridge element is never in the page (getVideo can\'t pick it)');
+      setLock(w, false);
+      noErrors(logs);
+    }
   }
 
   console.log(`== ${pass} passed, ${fail} failed`);

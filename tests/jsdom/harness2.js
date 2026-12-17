@@ -129,8 +129,9 @@ const FORMATS = () => ([
   mp.getStatsForNerds = () => ({ debug_info: 'SSAP, AD xyz' });
   mp.getProgressState = () => ({ duration: 15, current: 2 });
   mp.seekTo = (t) => { seekedTo = t; };
-  // simulate playback: timeupdate ~4x/s for 1.7 s (SSAP stats are polled every 1.5 s while playing)
-  for (let i = 0; i < 7 && seekedTo === null; i++) { v.dispatchEvent(new w.Event('timeupdate')); await tick(250); }
+  // simulate playback: timeupdate ~4x/s (SSAP stats are polled every 1.5 s while playing). Stops at the first seek;
+  // the 5 s ceiling leaves room for a slow CI runner.
+  for (let i = 0; i < (adSkip ? 20 : 7) && seekedTo === null; i++) { v.dispatchEvent(new w.Event('timeupdate')); await tick(250); }
   console.log('    (SSAP detected after ~' + (seekedTo === null ? 'never' : 'playback tick') + ')');
   ok(adSkip ? seekedTo === 15 : seekedTo === null, 'SSAP (server-stitched) ad: player.seekTo(ad end)');
   mp.getStatsForNerds = () => ({ debug_info: 'normal', codecs: 'avc1.4d400c (160) / opus (251)' });

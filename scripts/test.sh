@@ -52,6 +52,11 @@ run "muted autoplay unmuted"           node harness8.js "$S" autoplay-sound
 run "muted autoplay paused by browser"  node harness8.js "$S" autoplay-paused
 run "muted autoplay, auto-unmute off"   node harness8.js "$S" autoplay-off
 run "no autoplay on page load"          node harness8.js "$S" autoplay-stop
+run "car/lock-screen start, next tracks" node harness8.js "$S" autoplay-car
+run "muted autoplay while locked"     node harness8.js "$S" autoplay-locked-muted
+run "locked: new element, play() refused" node harness8.js "$S" lock-newel
+run "gap bridge (experimental)"        node harness8.js "$S" bridge
+run "gap bridge off by default"        node harness8.js "$S" bridge-off
 echo "-- feed filter cost (informational):"; (cd "$J" && node perf.js "$S" 2>&1 | tail -3)
 
 if [ "${SKIP_BROWSER:-}" != "1" ]; then
